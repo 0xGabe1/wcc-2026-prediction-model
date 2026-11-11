@@ -51,3 +51,24 @@ def test_fit_recovers_parameters_from_simulated_games() -> None:
     train = pl.DataFrame({"diff": diffs, "avg": avgs, "score": scores})
     fitted = fit_ordered_logit(train, "diff", "avg")
     assert fitted == pytest.approx(true, abs=0.08)
+
+
+def test_fit_recovers_edge_and_draw_feature_coefficients() -> None:
+    true = [0.1, 0.6, math.log(0.6), 0.0, 0.3, -0.4]  # base + one edge + one draw coefficient
+    rng = random.Random(11)
+    n = 20_000
+    df = pl.DataFrame({
+        "diff": [rng.uniform(-200, 200) for _ in range(n)],
+        "avg": [2700.0] * n,
+        "form": [rng.gauss(0, 1) for _ in range(n)],
+        "drawish": [rng.gauss(0, 1) for _ in range(n)],
+    })
+    probs = df.select(ordered_logit(true, "diff", "avg", ["form"], ["drawish"]))
+    scores = []
+    for pw, pd in zip(probs["p_white"], probs["p_draw"], strict=True):
+        u = rng.random()
+        scores.append(1.0 if u < pw else 0.5 if u < pw + pd else 0.0)
+    fitted = fit_ordered_logit(df.with_columns(score=pl.Series(scores)), "diff", "avg", ["form"], ["drawish"])
+    assert fitted[:3] == pytest.approx(true[:3], abs=0.08)  # k1 is unidentified here (avg is constant)
+    assert fitted[4] == pytest.approx(0.3, abs=0.06)
+    assert fitted[5] == pytest.approx(-0.4, abs=0.06)
