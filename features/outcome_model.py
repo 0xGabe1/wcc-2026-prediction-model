@@ -12,6 +12,11 @@ band can widen as the players get stronger:
     P(white win) = sigmoid(eta - c)
     P(draw)      = 1 - the other two
 
+Extra features can be added to either part: "edge" features shift eta (strength,
+as White-minus-Black differences) and "draw" features shift log c (drawishness).
+After the four base parameters, params holds one coefficient per edge feature,
+then one per draw feature.
+
 Parameters are fitted by maximum likelihood with a small Nelder-Mead optimiser
 (no scipy dependency).
 """
@@ -31,24 +36,37 @@ def _sigmoid(x: pl.Expr) -> pl.Expr:
     return 1.0 / (1.0 + (-x).exp())
 
 
-def ordered_logit(params: Sequence[float], diff: str, avg: str) -> list[pl.Expr]:
+def ordered_logit(
+    params: Sequence[float], diff: str, avg: str, edge: Sequence[str] = (), draw: Sequence[str] = ()
+) -> list[pl.Expr]:
     """Expressions for p_white, p_draw, p_black."""
-    white_adv, beta, k0, k1 = params
+    white_adv, beta, k0, k1 = params[:4]
+    b_edge, b_draw = params[4 : 4 + len(edge)], params[4 + len(edge) :]
     eta = white_adv + beta * pl.col(diff) / 100.0
-    c = (k0 + k1 * (pl.col(avg) - 2700.0) / 100.0).exp()
+    for coef, col in zip(b_edge, edge, strict=True):
+        eta = eta + coef * pl.col(col)
+    log_c = k0 + k1 * (pl.col(avg) - 2700.0) / 100.0
+    for coef, col in zip(b_draw, draw, strict=True):
+        log_c = log_c + coef * pl.col(col)
+    c = log_c.exp()
     p_black = _sigmoid(-c - eta)
     p_white = _sigmoid(eta - c)
     return [p_white.alias("p_white"), (1.0 - p_white - p_black).alias("p_draw"), p_black.alias("p_black")]
 
 
-def log_loss(df: pl.DataFrame) -> float:
-    """Mean negative log-likelihood. Needs score (1 / 0.5 / 0) and p_white, p_draw, p_black."""
+def game_log_loss() -> pl.Expr:
+    """Per-game negative log-likelihood. Needs score (1 / 0.5 / 0) and p_white, p_draw, p_black."""
     p = (
         pl.when(pl.col("score") == 1.0).then(pl.col("p_white"))
         .when(pl.col("score") == 0.0).then(pl.col("p_black"))
         .otherwise(pl.col("p_draw"))
     )
-    return float(df.select(-(p.clip(lower_bound=EPS).log()).mean()).item())
+    return -(p.clip(lower_bound=EPS).log())
+
+
+def log_loss(df: pl.DataFrame) -> float:
+    """Mean negative log-likelihood."""
+    return float(df.select(game_log_loss().mean()).item())
 
 
 def brier(df: pl.DataFrame) -> float:
@@ -99,11 +117,19 @@ def nelder_mead(
     return simplex[min(range(n + 1), key=values.__getitem__)]
 
 
-def fit_ordered_logit(train: pl.DataFrame, diff: str, avg: str) -> list[float]:
-    def loss(params: list[float]) -> float:
-        return log_loss(train.select("score", *ordered_logit(params, diff, avg)))
+def fit_ordered_logit(
+    train: pl.DataFrame, diff: str, avg: str, edge: Sequence[str] = (), draw: Sequence[str] = (),
+    x0: Sequence[float] | None = None,
+) -> list[float]:
+    """Maximum-likelihood fit. Extra features should be roughly unit scale (standardised)."""
+    data = train.select("score", diff, avg, *edge, *draw)
 
-    return nelder_mead(loss, [0.1, 0.5, math.log(0.5), 0.0])
+    def loss(params: list[float]) -> float:
+        return log_loss(data.select("score", *ordered_logit(params, diff, avg, edge, draw)))
+
+    start = list(x0) if x0 is not None else [0.1, 0.5, math.log(0.5), 0.0] + [0.0] * (len(edge) + len(draw))
+    best = nelder_mead(loss, start)
+    return nelder_mead(loss, best, step=0.05)  # restart once: Nelder-Mead can stall in higher dimensions
 
 
 def elo_formula(draw_rate: float, diff: str) -> list[pl.Expr]:
