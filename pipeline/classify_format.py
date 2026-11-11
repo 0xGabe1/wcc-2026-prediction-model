@@ -50,16 +50,18 @@ def add_keys(lf: pl.LazyFrame) -> pl.LazyFrame:
         pl.concat_str(pl.col("Event"), pl.col("Site"), pl.col("year").cast(pl.Utf8), separator=" | ", ignore_nulls=True)
         .alias("event_key"),
         pl.col("Round").str.extract(r"^(\d+)").cast(pl.Int32, strict=False).alias("round_no"),
+        # Second part of "3.2": the game within a knockout round (or a board number in Lichess broadcasts)
+        pl.col("Round").str.extract(r"^\d+\.(\d+)").cast(pl.Int32, strict=False).alias("game_no"),
         pl.coalesce("WhiteFideId", "White").alias("white_key"),
         pl.coalesce("BlackFideId", "Black").alias("black_key"),
     )
 
 
 def load_labels(path: Path = LABELS) -> pl.DataFrame:
-    return pl.read_csv(
-        path,
-        schema_overrides={"year": pl.Int16, "round_from": pl.Int32, "round_to": pl.Int32},
-    ).select("event", "year", "round_from", "round_to", "format")
+    ints = {c: pl.Int32 for c in ("round_from", "round_to", "game_from", "game_to")}
+    return pl.read_csv(path, schema_overrides={"year": pl.Int16, **ints}).select(
+        "event", "site", "year", "round_from", "round_to", "game_from", "game_to", "format"
+    )
 
 
 def monthly_ratings(path: Path = RATINGS) -> pl.LazyFrame:
@@ -77,16 +79,22 @@ def monthly_ratings(path: Path = RATINGS) -> pl.LazyFrame:
 def label_format(lf: pl.LazyFrame, labels: pl.DataFrame) -> pl.LazyFrame:
     """Add label_format from hand labels.
 
-    Blank rounds in the CSV mean any round. A blank year matches only games whose
-    year is missing (e.g. playoff games exported without a date).
+    Blank site / rounds / games in the CSV mean any. A blank year matches only games
+    whose year is missing (e.g. playoff games exported without a date).
     """
+    def within(value: str, lo: str, hi: str) -> pl.Expr:
+        return (pl.col(lo).is_null() | (pl.col(value) >= pl.col(lo))) & (
+            pl.col(hi).is_null() | (pl.col(value) <= pl.col(hi))
+        )
+
     matched = (
-        lf.select("game_id", "Event", "year", "round_no")
+        lf.select("game_id", "Event", "Site", "year", "round_no", "game_no")
         .join(labels.lazy(), left_on="Event", right_on="event", how="inner")
         .filter(
             (pl.col("year_right").is_null() | (pl.col("year") == pl.col("year_right")))
-            & (pl.col("round_from").is_null() | (pl.col("round_no") >= pl.col("round_from")))
-            & (pl.col("round_to").is_null() | (pl.col("round_no") <= pl.col("round_to")))
+            & (pl.col("site").is_null() | (pl.col("Site") == pl.col("site")))
+            & within("round_no", "round_from", "round_to")
+            & within("game_no", "game_from", "game_to")
             # a blank-year row only applies to games whose year is missing too
             & (pl.col("year_right").is_not_null() | pl.col("year").is_null())
         )
