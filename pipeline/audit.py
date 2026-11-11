@@ -4,6 +4,7 @@ are the elite players (and the two WCC finalists) covered?
 
 Usage:
   uv run python -m pipeline.audit > reports/01_data_audit.md
+  uv run python -m pipeline.audit dates > reports/01b_date_quality.md
 """
 
 from __future__ import annotations
@@ -258,7 +259,92 @@ def elite_unknown_events(lf: pl.LazyFrame) -> pl.DataFrame:
     )
 
 
-def main() -> None:
+def with_date_check(lf: pl.LazyFrame) -> pl.LazyFrame:
+    """Flag games on a date where their event played 3+ different rounds.
+
+    Classical events play at most 2 rounds a day, so 3+ means either the dates are
+    wrong (e.g. an upload date stamped on every game) or the event is rapid/blitz.
+    `evidence` says which, using the TimeControl tag and event-name keywords.
+    """
+    event = pl.col("Event").fill_null("").str.to_lowercase()
+    fast_keyword = event.str.contains(KEYWORDS["rapid"] + "|" + KEYWORDS["blitz"] + "|armageddon")
+    round_no = pl.col("Round").str.extract(r"^(\d+)").cast(pl.Int32, strict=False)
+    lf = lf.with_columns(round_no.alias("round_no"))
+    rounds_per_date = (
+        lf.filter(pl.col("date").is_not_null())
+        .group_by("event_key", "date")
+        .agg(pl.col("round_no").n_unique().alias("rounds_on_date"))
+    )
+    return (
+        lf.join(rounds_per_date, on=["event_key", "date"], how="left")
+        .with_columns((pl.col("rounds_on_date") >= 3).alias("multi_round_date"))
+        .with_columns(
+            pl.when(pl.col("date").is_null()).then(pl.lit("no date"))
+            .when(~pl.col("multi_round_date")).then(pl.lit("ok (≤2 rounds/date)"))
+            .when(pl.col("tc_format").is_in(["rapid", "blitz"]) | fast_keyword).then(pl.lit("3+ rounds, fast event"))
+            .when(pl.col("tc_format") == "classical").then(pl.lit("3+ rounds, classical → dates wrong"))
+            .otherwise(pl.lit("3+ rounds, format unknown"))
+            .alias("evidence")
+        )
+    )
+
+
+def _evidence_summary(lf: pl.LazyFrame) -> pl.DataFrame:
+    return (
+        lf.group_by("evidence")
+        .agg(pl.len().alias("games"), pl.col("event_key").n_unique().alias("events"))
+        .with_columns((pl.col("games") / pl.col("games").sum() * 100).round(2).alias("pct_games"))
+        .sort("games", descending=True)
+        .collect()
+    )
+
+
+def _top_events(lf: pl.LazyFrame) -> pl.DataFrame:
+    return (
+        lf.group_by("event_key")
+        .agg(
+            pl.len().alias("games"),
+            pl.col("date").n_unique().alias("distinct_dates"),
+            pl.col("round_no").n_unique().alias("rounds"),
+            pl.col("Source").first().alias("source"),
+        )
+        .sort("games", descending=True)
+        .head(15)
+        .collect()
+    )
+
+
+def date_quality(lf: pl.LazyFrame) -> dict[str, pl.DataFrame]:
+    lf = with_date_check(lf)
+    recent = lf.filter(pl.col("year") >= FROM_YEAR)
+    elite = recent.filter(pl.col("avg_elo") >= ELITE_ELO)
+    wrong = pl.col("evidence") == "3+ rounds, classical → dates wrong"
+    unknown = pl.col("evidence") == "3+ rounds, format unknown"
+    by_source = (
+        recent.group_by("Source")
+        .agg(
+            pl.len().alias("games"),
+            wrong.sum().alias("classical_dates_wrong"),
+            unknown.sum().alias("unknown_multi_round"),
+        )
+        .with_columns(
+            (pl.col("classical_dates_wrong") / pl.col("games") * 100).round(2).alias("pct_wrong"),
+            (pl.col("unknown_multi_round") / pl.col("games") * 100).round(2).alias("pct_unknown_multi"),
+        )
+        .sort("classical_dates_wrong", descending=True)
+        .collect()
+    )
+    return {
+        "All years": _evidence_summary(lf),
+        f"{FROM_YEAR}+": _evidence_summary(recent),
+        f"Elite (avg Elo ≥ {ELITE_ELO}), {FROM_YEAR}+": _evidence_summary(elite),
+        f"By source, {FROM_YEAR}+": by_source,
+        "Largest elite events with confirmed wrong dates": _top_events(elite.filter(wrong)),
+        "Largest elite events with 3+ rounds/date and unknown format": _top_events(elite.filter(unknown)),
+    }
+
+
+def configure_tables() -> None:
     pl.Config.set_tbl_formatting("ASCII_MARKDOWN")
     pl.Config.set_tbl_hide_column_data_types(True)
     pl.Config.set_tbl_hide_dataframe_shape(True)
@@ -266,6 +352,21 @@ def main() -> None:
     pl.Config.set_tbl_cols(20)
     pl.Config.set_tbl_width_chars(250)
     pl.Config.set_fmt_str_lengths(70)
+
+
+def main_dates() -> None:
+    configure_tables()
+    lf = with_event_key(with_format(load(GAMES)))
+    lf = lf.filter(~pl.col("Event").fill_null("").str.contains(r"(?i)\bcorr|iccf")).cache()
+    print("# Date quality: events with 3+ rounds on one date\n")
+    print("Classical events play at most 2 rounds a day. Correspondence events excluded.")
+    for title, df in date_quality(lf).items():
+        print(f"\n## {title}\n")
+        print(df)
+
+
+def main() -> None:
+    configure_tables()
 
     lf = with_event_key(with_format(load(GAMES)))
     lf = lf.filter(~pl.col("Event").fill_null("").str.contains(r"(?i)\bcorr|iccf"))
@@ -301,4 +402,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main_dates() if sys.argv[1:] == ["dates"] else main()
