@@ -6,13 +6,19 @@ from pipeline.classify_format import classify
 
 LABELS = pl.DataFrame(
     {
-        "event": ["Tata Steel Masters", "Tata Steel Masters", "Mixed Match"],
-        "year": [2024, 2024, None],
-        "round_from": [1, 14, None],
-        "round_to": [13, 99, None],
-        "format": ["classical", "blitz", "exclude"],
+        "event": ["Tata Steel Masters", "Tata Steel Masters", "Mixed Match", "World Cup", "World Cup"],
+        "site": [None, None, None, "Goa IND", "Goa IND"],
+        "year": [2024, 2024, None, 2025, 2025],
+        "round_from": [1, 14, None, None, None],
+        "round_to": [13, 99, None, None, None],
+        "game_from": [None, None, None, 1, 3],
+        "game_to": [None, None, None, 2, 99],
+        "format": ["classical", "blitz", "exclude", "classical", "exclude"],
     },
-    schema_overrides={"year": pl.Int16, "round_from": pl.Int32, "round_to": pl.Int32},
+    schema_overrides={
+        "site": pl.Utf8, "year": pl.Int16,
+        **{c: pl.Int32 for c in ("round_from", "round_to", "game_from", "game_to")},
+    },
 )
 
 # fide_id, month, standard, rapid, blitz
@@ -62,6 +68,17 @@ def test_labels_override_everything_and_respect_round_ranges() -> None:
     assert result[1] == ("blitz", "label")
     assert result[2] == ("exclude", "label")
     assert result[3][1] != "label"
+
+
+def test_labels_match_site_and_game_within_round() -> None:
+    result = run([
+        game("World Cup", "3.2", None, "A", "B", site="Goa IND", year=2025),  # classical game 2
+        game("World Cup", "3.4", None, "C", "D", site="Goa IND", year=2025),  # tiebreak game 4
+        game("World Cup", "3.2", date(2025, 11, 8), "E", "F", site="Lichess"),  # other site: no label
+    ])
+    assert result[0] == ("classical", "label")
+    assert result[1] == ("exclude", "label")
+    assert result[2][1] != "label"
 
 
 def test_exclusions_then_tag_then_keywords() -> None:
