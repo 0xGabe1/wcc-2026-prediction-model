@@ -1,0 +1,117 @@
+from datetime import date
+
+import polars as pl
+
+from pipeline.classify_format import classify
+
+LABELS = pl.DataFrame(
+    {
+        "event": ["Tata Steel Masters", "Tata Steel Masters", "Mixed Match"],
+        "year": [2024, 2024, None],
+        "round_from": [1, 14, None],
+        "round_to": [13, 99, None],
+        "format": ["classical", "blitz", "exclude"],
+    },
+    schema_overrides={"year": pl.Int16, "round_from": pl.Int32, "round_to": pl.Int32},
+)
+
+# fide_id, month, standard, rapid, blitz
+RATINGS = pl.DataFrame(
+    {
+        "fide_id": [1, 2],
+        "month": [date(2024, 5, 1)] * 2,
+        "standard": [2700, 2600],
+        "rapid": [2650, 2550],
+        "blitz": [2620, 2500],
+    },
+    schema_overrides={"standard": pl.Int16, "rapid": pl.Int16, "blitz": pl.Int16},
+).lazy()
+
+
+def game(event: str, rnd: str, day: date | None, white: str = "A", black: str = "B", **kw: object) -> dict:
+    return {
+        "Event": event, "Site": kw.get("site", "Somewhere"), "Round": rnd, "date": day,
+        "year": day.year if day else kw.get("year"),
+        "White": white, "Black": black, "WhiteFideId": kw.get("wid"), "BlackFideId": kw.get("bid"),
+        "WhiteElo": kw.get("welo"), "BlackElo": kw.get("belo"), "TimeControl": kw.get("tc"),
+    }
+
+
+def run(rows: list[dict]) -> list[tuple[str, str]]:
+    lf = pl.DataFrame(
+        rows,
+        schema={
+            "Event": pl.Utf8, "Site": pl.Utf8, "Round": pl.Utf8, "date": pl.Date, "year": pl.Int16,
+            "White": pl.Utf8, "Black": pl.Utf8, "WhiteFideId": pl.Utf8, "BlackFideId": pl.Utf8,
+            "WhiteElo": pl.Int32, "BlackElo": pl.Int32, "TimeControl": pl.Utf8,
+        },
+    ).lazy()
+    out = classify(lf, LABELS, RATINGS).sort("game_id").collect()
+    return list(zip(out["format"], out["tc_source"], strict=True))
+
+
+def test_labels_override_everything_and_respect_round_ranges() -> None:
+    d = date(2024, 1, 20)
+    result = run([
+        game("Tata Steel Masters", "5.1", d, tc="3+2"),  # label beats a contradicting tag
+        game("Tata Steel Masters", "14.1", d, "C", "D"),
+        game("Mixed Match", "1.1", None, "E", "F"),  # blank year in labels matches yearless games...
+        game("Mixed Match", "1.1", date(2026, 3, 1), "G", "H"),  # ...but not dated ones
+    ])
+    assert result[0] == ("classical", "label")
+    assert result[1] == ("blitz", "label")
+    assert result[2] == ("exclude", "label")
+    assert result[3][1] != "label"
+
+
+def test_exclusions_then_tag_then_keywords() -> None:
+    d = date(2024, 3, 1)
+    result = run([
+        game("Kasparov Simul", "1", d),
+        game("Titled Tuesday", "1", date(2024, 3, 2), "C", "D"),
+        game("Pro League", "1", date(2024, 3, 3), "E", "F", site="chess.com INT"),
+        game("City Open", "1", date(2024, 3, 4), "G", "H", tc="90+30"),
+        game("City Rapid Open", "1", date(2024, 3, 5), "I", "J"),
+        game("Night Blitz", "1", date(2024, 3, 6), "K", "L"),
+        game("Club Playoff", "1", date(2024, 3, 7), "M", "N"),
+        game("GCT Rapid and Blitz 2026 | Blitz", "1", date(2024, 3, 8), "O", "P"),
+        game("Rapid & Blitz Cup", "1", date(2024, 3, 9), "Q", "R"),  # both words, no section: undecided
+    ])
+    assert [r[0] for r in result][:8] == [
+        "exclude", "exclude", "exclude", "classical", "rapid", "blitz", "exclude", "blitz",
+    ]
+    assert [r[1] for r in result][:8] == [
+        "exclude", "exclude", "exclude", "tag", "keyword", "keyword", "keyword", "keyword",
+    ]
+    assert result[8][1] != "keyword"
+
+
+def test_per_day_needs_real_looking_dates() -> None:
+    d1, d2 = date(2024, 4, 1), date(2024, 4, 2)
+    rows = [
+        # Classical open: one round per day.
+        game("Spring Open", "1.1", d1, "A", "B"),
+        game("Spring Open", "2.1", d2, "A", "C"),
+        # Same structure but every round stamped on one date (like Tata Steel 2026).
+        *[game("Collapsed Masters", f"{r}.1", d1, f"P{r}", f"Q{r}") for r in range(1, 6)],
+    ]
+    result = run(rows)
+    assert result[:2] == [("classical", "per_day"), ("classical", "per_day")]
+    assert all(r == ("unknown", "none") for r in result[2:])
+
+
+def test_elo_tags_matching_rapid_list_mark_event_rapid() -> None:
+    d = date(2024, 5, 10)
+    result = run([
+        # Three rounds in one day, Elo tags equal the players' rapid ratings.
+        game("Club Champs", f"{r}", d, "A", "B", wid="1", bid="2", welo=2650, belo=2550) for r in (1, 2, 3)
+    ])
+    assert result == [("rapid", "elo_tag")] * 3
+
+
+def test_elo_tags_matching_standard_list_are_not_evidence() -> None:
+    d = date(2024, 5, 10)
+    result = run([
+        game("Club Champs", f"{r}", d, "A", "B", wid="1", bid="2", welo=2700, belo=2600) for r in (1, 2, 3)
+    ])
+    assert result == [("unknown", "none")] * 3

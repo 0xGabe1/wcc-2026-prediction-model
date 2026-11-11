@@ -1,0 +1,28 @@
+event,year,round_from,round_to,format,confidence,source,note
+Tata Steel Masters 2024,2024,1,13,classical,high,https://en.chessbase.com/post/tata-steel-chess-2026-preview,13-round RR; dates in data wrong
+Tata Steel Masters 2024,2024,14,99,blitz,high,https://tatasteelchess.com/tiebreak,Playoff (Wei Yi / Gukesh / Giri / Abdusattorov) at 3+2
+Tata Steel Chess Tournament 2025 Masters,2025,1,13,classical,high,https://en.chessbase.com/post/tata-steel-chess-2026-preview,13-round RR
+Tata Steel Chess Tournament 2025 Masters,2025,14,99,blitz,high,https://tatasteelchess.com/tiebreak,Playoff Pragg vs Gukesh at 3+2
+Tata Steel Chess Masters,2026,1,13,classical,high,https://en.chessbase.com/post/tata-steel-chess-2026-preview,120 min/40 + 30 min + 30 s from move 41; 77 of 90 games stamped 2026-01-17
+GCT Warsaw 2024,2024,1,9,rapid,high,https://grandchesstour.org/2024-grand-chess-tour/2024-superbet-warsaw-rapid-blitz,Superbet Rapid & Blitz Poland: rapid 25+10 on May 8-10
+GCT Warsaw 2024,2024,10,99,blitz,high,https://grandchesstour.org/2024-grand-chess-tour/2024-superbet-warsaw-rapid-blitz,Blitz 5+2 double RR on May 11-12 (round numbering continues from rapid)
+Superbet Chess Classic Romania,2024,1,9,classical,high,https://grandchesstour.org/tours/2026/tournaments/2026-super-chess-classic-romania/,GCT classical 9-round RR
+Superbet Chess Classic Romania,2024,10,99,exclude,medium,,Rapid/blitz playoff; exact time control not verified
+Superbet Chess Classic Romania,,10,99,exclude,medium,,Two playoff games with no date or year
+Super Chess Classic Romania,2026,1,9,classical,high,https://grandchesstour.org/tours/2026/tournaments/2026-super-chess-classic-romania/,90 min/40 + 30 min + 30 s from move 1; no playoff
+GRENKE Chess Classic,2024,,,rapid,high,https://en.chessbase.com/post/grenke-classic-2024-announcement,45+10 = 55 min for 60 moves: FIDE rapid despite the name
+GRENKE Chess Classic - Matches,2024,,,exclude,medium,,Playoff/placement matches; time control not verified
+Grand Chess Tour Finals 2025,2025,1,2,classical,high,https://en.chessbase.com/post/gct-finals-2025-preview-2,Semifinals: games 1-2 classical 90/40 + 30 + 30 s
+Grand Chess Tour Finals 2025,2025,3,4,rapid,high,https://en.chessbase.com/post/gct-finals-2025-preview-2,Semifinals: games 3-4 rapid 25+10
+Grand Chess Tour Finals 2025,2025,5,8,blitz,high,https://en.chessbase.com/post/gct-finals-2025-preview-2,Semifinals: games 5-8 blitz 5+2
+Grand Chess Tour Finals 2025,2025,12,13,classical,high,https://en.chessbase.com/post/gct-finals-2025-preview-2,Final and 3rd place: games 1-2 classical
+Grand Chess Tour Finals 2025,2025,14,15,rapid,high,https://en.chessbase.com/post/gct-finals-2025-preview-2,Final and 3rd place: games 3-4 rapid
+Grand Chess Tour Finals 2025,2025,16,19,blitz,high,https://en.chessbase.com/post/gct-finals-2025-preview-2,Final and 3rd place: games 5-8 blitz
+American Cup Upper Bracket,2026,1,4,classical,high,https://en.chessbase.com/post/american-cup-2026-live,Championship bracket 90+30 (these games carry the 90+30 tag)
+American Cup Upper Bracket,2026,5,99,exclude,medium,https://en.chessbase.com/post/american-cup-2026-live,Untagged later rounds mix classical and 3+2 tiebreaks; can't separate
+American Cup Lower Bracket,2026,,,exclude,medium,https://en.chessbase.com/post/american-cup-2026-live,Elimination bracket rapid 25+10 mixed with 3+2 tiebreaks
+Hikaru-Awonder,2026,,,exclude,medium,https://liquipedia.net/chess/Hikaru_vs._Awonder_Candidates_Training_Match,Training match mixing classical / 15+10 / 3+2; per-game format unknown
+Clash Of Generations Iii Veselin Topalov Vs Yagz Kaan Erdogmus,2026,,,classical,high,https://chessstats.app/tournament/464570,6-game match 90/40 + 30 + 30 s
+2026 Chinese Chess League Division A Round Robin R1 6,2026,,,classical,medium,https://chessstats.app/tournament/446252,Inferred from 2023 and 2025 seasons (90/40 + 30 + 30 s)
+Championnat De France Des Clubs 2026 Poule Haute,2026,,,classical,medium,https://chartres2026.ffechecs.org/wp-content/uploads/sites/76/2026/06/RI_TOP16_2026.pdf,French Top 16 team championship; standard FIDE-rated (cadence not confirmed in search)
+3rd Al Beruniy International Chess Tournament Yakubboev Vs Aravindh Standard,2026,,,classical,medium,,Event name says Standard
