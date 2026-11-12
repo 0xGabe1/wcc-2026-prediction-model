@@ -195,7 +195,7 @@ def report(features: pl.DataFrame) -> None:
     ).with_columns(pl.col("player").replace_strict(names, default=pl.col("player")).alias("name"))
     print(per.filter(pl.col("player").is_in([GUKESH, SINDAROV])).sort("name", "year").drop("player"))
     print("\nAll pilot players, 2024–26 pooled, sorted by accuracy:\n")
-    pooled = rows.filter(pl.col("player").is_in(players)).group_by("player").agg(
+    pooled = rows.filter(pl.col("player").is_in(players)).sort("period").group_by("player").agg(
         pl.len().alias("games"), pl.col("rating").drop_nulls().last().alias("latest_rating"),
         pl.col("age").drop_nulls().last(), pl.col("accuracy").mean().round(2), pl.col("acpl").mean().round(1),
         ((pl.col("score") - pl.col("expected")) * 100).mean().round(1).alias("score_vs_fide_pp"),
