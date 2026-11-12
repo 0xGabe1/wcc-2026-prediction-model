@@ -72,3 +72,17 @@ def test_fit_recovers_edge_and_draw_feature_coefficients() -> None:
     assert fitted[:3] == pytest.approx(true[:3], abs=0.08)  # k1 is unidentified here (avg is constant)
     assert fitted[4] == pytest.approx(0.3, abs=0.06)
     assert fitted[5] == pytest.approx(-0.4, abs=0.06)
+
+
+def test_weighted_fit_equals_fit_on_duplicated_rows() -> None:
+    rng = random.Random(5)
+    n = 3_000
+    df = pl.DataFrame({
+        "diff": [rng.uniform(-300, 300) for _ in range(n)],
+        "avg": [rng.uniform(2500, 2800) for _ in range(n)],
+        "score": [rng.choice([1.0, 0.5, 0.5, 0.0]) for _ in range(n)],
+        "w": [float(rng.choice([1, 2, 3])) for _ in range(n)],
+    })
+    weighted = fit_ordered_logit(df, "diff", "avg", weight="w")
+    repeated = df.select(pl.all().repeat_by(pl.col("w").cast(pl.UInt32))).explode(pl.all())
+    assert weighted == pytest.approx(fit_ordered_logit(repeated, "diff", "avg"), abs=2e-3)
