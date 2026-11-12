@@ -13,11 +13,13 @@ From [FIDE's announcement](https://www.fide.com/salesforce-fide-world-championsh
 | `game_model.py` | Per-game W/D/L models. Classical: ordered logit on FIDE standard diff + average, plus age gap, blitz gap, idle months (edge) and both players' 24-month draw tendency (draw band). Rapid/blitz: ordered logit on the FIDE rapid/blitz diff + average. |
 | `simulate.py` | Exact match probabilities (score-distribution convolution, closed-form tie-break stages), averaged over the drawing of lots for tie-break colours. Checked against Monte Carlo in `tests/test_simulate.py`. |
 | `report.py` | Validation, calibration, final fit, finalists' inputs, match probability, bootstrap range, back-test, Polymarket comparison → `reports/06_match_model.md`. |
+| `covid_check.py` | Post-COVID rating lag: junior over-performance by half-year, and training-window variants scored on the same 2025–26 games → `reports/07_covid_era.md`. |
 
 ## Data and choices
-- Elite classical games (both FIDE ≥ 2600), 2016 onwards; time-format labels from `pipeline/classify_format.py`.
+- Elite classical games (both FIDE ≥ 2600), **2021 onwards**, recency-weighted (2-year half-life); time-format labels from `pipeline/classify_format.py`. Feature windows (e.g. 24-month draw rate) may still look back before 2021; that is not lookahead.
+- Why 2021+: FIDE-rated play paused in 2020 while juniors kept improving, so ratings lagged strength in 2021–23 (juniors 16–19 rated 2500+ outscored their rating by ~6 points vs ~3 normally). On 2021+ data the rating-gap coefficient is smaller (0.69 → 0.45 weighted). An age × catch-up-years term did not help and is left out. See `reports/07_covid_era.md`.
 - Feature selection: `reports/05_feature_tests.md` (train 2016–2023, test 2024+). Form, rating trend, Glicko-2 and match context showed no reliable gain over FIDE ratings and are left out.
-- Rapid/blitz models use games where both players are ≥ 2500 on that list (more data; the average-rating term handles level).
+- Rapid/blitz models use games where both players are ≥ 2500 on that list, 2021 onwards (more data; the average-rating term handles level).
 
 ## Known limitations
 - The 2021 and 2023 World Championship matches are missing from LumbrasGigabase, so the back-test has only 2016, 2018 and 2024.

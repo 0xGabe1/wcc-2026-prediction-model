@@ -119,13 +119,20 @@ def nelder_mead(
 
 def fit_ordered_logit(
     train: pl.DataFrame, diff: str, avg: str, edge: Sequence[str] = (), draw: Sequence[str] = (),
-    x0: Sequence[float] | None = None,
+    x0: Sequence[float] | None = None, weight: str | None = None,
 ) -> list[float]:
-    """Maximum-likelihood fit. Extra features should be roughly unit scale (standardised)."""
-    data = train.select("score", diff, avg, *edge, *draw)
+    """Maximum-likelihood fit. Extra features should be roughly unit scale (standardised).
+
+    weight: optional column of per-game weights (weighted mean log loss is minimised).
+    """
+    w = pl.col(weight) if weight else pl.lit(1.0)
+    data = train.select("score", diff, avg, *edge, *draw, w.alias("_w"))
+    total = float(data["_w"].sum())
 
     def loss(params: list[float]) -> float:
-        return log_loss(data.select("score", *ordered_logit(params, diff, avg, edge, draw)))
+        return float(data.select(
+            "score", "_w", *ordered_logit(params, diff, avg, edge, draw)
+        ).select((game_log_loss() * pl.col("_w")).sum()).item()) / total
 
     start = list(x0) if x0 is not None else [0.1, 0.5, math.log(0.5), 0.0] + [0.0] * (len(edge) + len(draw))
     best = nelder_mead(loss, start)

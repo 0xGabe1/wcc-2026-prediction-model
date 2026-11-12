@@ -11,6 +11,7 @@ import json
 import random
 import sys
 import urllib.request
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import polars as pl
@@ -21,6 +22,7 @@ from models.wcc_match.game_model import (
     DRAW,
     EDGE,
     GUKESH,
+    HALF_LIFE,
     SINDAROV,
     ClassicalModel,
     classical_games,
@@ -30,6 +32,7 @@ from models.wcc_match.game_model import (
     finalist_inputs,
     fit_classical,
     fit_fast,
+    recency_weights,
 )
 from models.wcc_match.simulate import Game, Pairing, match
 from pipeline.audit import configure_tables
@@ -37,6 +40,7 @@ from pipeline.audit import configure_tables
 MATCH_MONTH = date(2026, 11, 1)
 FAST_MIN = 2500
 BOOTSTRAPS = 40
+TEST_FROM = 2025
 MARKET_URL = "https://gamma-api.polymarket.com/events?slug=2026-world-chess-championship-winner"
 BACKTEST = {
     "WCh 2016 | New York, NY USA | 2016": "Carlsen–Karjakin 2016",
@@ -69,9 +73,10 @@ def fast_pairing(params: list[float], a: dict, b: dict, fmt: str) -> Pairing:
 
 def validate() -> tuple[pl.DataFrame, pl.DataFrame]:
     df = classical_games()
-    train, test = df.filter(pl.col("year") <= 2023), df.filter(pl.col("year") >= 2024)
-    base = fit_ordered_logit(train, "fide_diff", "fide_avg")
-    model = fit_classical(train)
+    train = recency_weights(df.filter(pl.col("year") < TEST_FROM), HALF_LIFE)
+    test = df.filter(pl.col("year") >= TEST_FROM)
+    base = fit_ordered_logit(train, "fide_diff", "fide_avg", weight="weight")
+    model = fit_classical(train, weight="weight")
     test_p = model.probs(test)
     base_loss = per_game_loss(test, base, [], [])
     _, te = standardise(train, test, EDGE + DRAW)
@@ -101,7 +106,7 @@ def validate() -> tuple[pl.DataFrame, pl.DataFrame]:
 
 
 def backtest(model: ClassicalModel) -> pl.DataFrame:
-    df = classical_games(min_rating=2700).filter(pl.col("event_key").is_in(list(BACKTEST)))
+    df = classical_games(min_rating=2700, first_year=2016).filter(pl.col("event_key").is_in(list(BACKTEST)))
     p = model.probs(df)
     return p.group_by("event_key").agg(
         pl.len().alias("games"),
@@ -132,17 +137,19 @@ def main() -> None:
     print("Gukesh v Sindarov, Geneva, from 24 Nov 2026. 14 classical games (first to 7.5); at 7–7: "
           "4 × 15+10, then 2 × 10+5, then 2 × 3+2, then single 3+2 games until one is decisive.\n")
 
-    print("## 1. Compact classical model on unseen years (elite, test 2024+)\n", file=sys.stdout)
+    print(f"## 1. Compact classical model on unseen years (elite, train 2021–{TEST_FROM - 1}, "
+          f"test {TEST_FROM}+)\n")
     scores, calib = validate()
     print(scores)
     print("\n### Calibration on the test years (binned by predicted draw probability)\n")
     print(calib)
 
-    all_games = classical_games()
-    model = fit_classical(all_games)
+    all_games = recency_weights(classical_games(), HALF_LIFE)
+    model = fit_classical(all_games, weight="weight")
     rapid_params = fit_fast(fast_games("rapid", FAST_MIN))
     blitz_params = fit_fast(fast_games("blitz", FAST_MIN))
-    print("\n## 2. Final models (fitted on all data 2016–2026)\n")
+    print(f"\n## 2. Final models (fitted on 2021–2026; classical recency-weighted, {HALF_LIFE:g}-year "
+          "half-life)\n")
     print(pl.DataFrame({
         "model": ["classical (std features)", "rapid", "blitz"],
         "params": [str([round(p, 3) for p in model.params]), str([round(p, 3) for p in rapid_params]),
@@ -175,7 +182,7 @@ def main() -> None:
     }))
 
     # Alternatives and uncertainty
-    base_params = fit_ordered_logit(all_games, "fide_diff", "fide_avg")
+    base_params = fit_ordered_logit(all_games, "fide_diff", "fide_avg", weight="weight")
     base_model = ClassicalModel(base_params + [0.0] * (len(EDGE) + len(DRAW)),
                                 {c: 0.0 for c in EDGE + DRAW}, {c: 1.0 for c in EDGE + DRAW})
     base_res = match(classical_pairing(base_model, g, s), rapid, blitz)
@@ -184,7 +191,7 @@ def main() -> None:
     n = all_games.height
     for i in range(BOOTSTRAPS):
         sample = all_games[[rng.randrange(n) for _ in range(n)]]
-        m = fit_classical(sample, x0=model.params)
+        m = fit_classical(sample, x0=model.params, weight="weight")
         boot.append(match(classical_pairing(m, g, s), rapid, blitz)["a_wins"])
         print(f"  bootstrap {i + 1}/{BOOTSTRAPS}: {boot[-1]:.4f}", file=sys.stderr)
     boot.sort()
@@ -202,8 +209,7 @@ def main() -> None:
           "World Championship matches in the data drew 81% of games vs ~70% predicted.\n")
     rows = []
     for shift in (-0.2, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0):
-        shifted = ClassicalModel([*model.params[:2], model.params[2] + shift, *model.params[3:]],
-                                 model.means, model.sds)
+        shifted = replace(model, params=[*model.params[:2], model.params[2] + shift, *model.params[3:]])
         pair = classical_pairing(shifted, g, s)
         r = match(pair, rapid, blitz)
         rows.append({
@@ -213,7 +219,7 @@ def main() -> None:
     print(pl.DataFrame(rows))
 
     print("\n## 7. Back-test: World Championship matches in the data\n")
-    print("2021 and 2023 matches are missing from LumbrasGigabase. In-sample for 2016/2018 (model fitted on all years).\n")
+    print("2021 and 2023 matches are missing from LumbrasGigabase. 2016/2018 are before the training window; 2024 is in-sample.\n")
     print(backtest(model))
 
     print(f"\n## 8. Polymarket ({datetime.now(UTC):%Y-%m-%d %H:%M} UTC)\n")
