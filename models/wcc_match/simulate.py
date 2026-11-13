@@ -87,16 +87,31 @@ def tiebreak(rapid: Pairing, blitz: Pairing) -> float:
     return result
 
 
-def match(classical: Pairing, rapid: Pairing, blitz: Pairing, n_games: int = 14) -> dict[str, float]:
-    """P(A wins the match), split into classical win / tie-break win, plus the 7-7 chance."""
-    games = [classical.white] * (n_games // 2) + [classical.black] * (n_games // 2)
-    win, tie, loss = mini_match(games)
-    tb = tiebreak(rapid, blitz)
+def match_from(
+    classical: Pairing, rapid: Pairing, blitz: Pairing, a_points: float, white_left: int, black_left: int,
+    n_games: int = 14, tb: float | None = None,
+) -> dict[str, float]:
+    """Match probabilities from a live score: A has a_points, with white_left / black_left classical games to play.
+
+    The final classical score only depends on how many Whites and Blacks remain, not their order.
+    tb: P(A wins the tie-break), if already computed.
+    """
+    games = [classical.white] * white_left + [classical.black] * black_left
+    dist = score_distribution(games)
+    now = round(2 * a_points)  # half-points
+    win = sum(p for h, p in dist.items() if now + h > n_games)
+    tie = sum(p for h, p in dist.items() if now + h == n_games)
+    tb = tiebreak(rapid, blitz) if tb is None else tb
     return {
         "a_wins": win + tie * tb,
         "a_wins_classical": win,
         "tied_after_classical": tie,
         "a_wins_tiebreak_if_tied": tb,
-        "b_wins_classical": loss,
-        "expected_classical_points_a": sum(h / 2 * p for h, p in score_distribution(games).items()),
+        "b_wins_classical": 1.0 - win - tie,
+        "expected_classical_points_a": a_points + sum(h / 2 * p for h, p in dist.items()),
     }
+
+
+def match(classical: Pairing, rapid: Pairing, blitz: Pairing, n_games: int = 14) -> dict[str, float]:
+    """P(A wins the match), split into classical win / tie-break win, plus the 7-7 chance."""
+    return match_from(classical, rapid, blitz, 0.0, n_games // 2, n_games // 2, n_games)

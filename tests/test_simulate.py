@@ -6,6 +6,7 @@ from models.wcc_match.simulate import (
     Game,
     Pairing,
     match,
+    match_from,
     mini_match,
     score_distribution,
     sudden_death,
@@ -81,3 +82,18 @@ def test_match_agrees_with_monte_carlo() -> None:
                     break
                 i += 1
     assert wins / n == pytest.approx(exact, abs=0.006)
+
+
+def test_match_from_live_scores() -> None:
+    classical = Pairing(Game(0.25, 0.65, 0.10), Game(0.15, 0.65, 0.20))
+    rapid = blitz = EVEN
+    # 7.5 points already: won. 0 points with 6 games left: 6 at most, so out.
+    assert match_from(classical, rapid, blitz, 7.5, 3, 3)["a_wins"] == pytest.approx(1.0)
+    assert match_from(classical, rapid, blitz, 0.0, 3, 3)["a_wins"] == pytest.approx(0.0)
+    # One game left at 6.5-6.5: win -> match, draw -> tie-break (0.5), loss -> out
+    g = classical.white
+    assert match_from(classical, rapid, blitz, 6.5, 1, 0)["a_wins"] == pytest.approx(g.win + g.draw * 0.5)
+    # Consistency: today's price = expectation over the next game's result
+    now = match_from(classical, rapid, blitz, 2.0, 5, 5)["a_wins"]
+    after = [match_from(classical, rapid, blitz, 2.0 + pts, 4, 5)["a_wins"] for pts in (1.0, 0.5, 0.0)]
+    assert now == pytest.approx(g.win * after[0] + g.draw * after[1] + g.loss * after[2])

@@ -36,10 +36,10 @@ def _sigmoid(x: pl.Expr) -> pl.Expr:
     return 1.0 / (1.0 + (-x).exp())
 
 
-def ordered_logit(
+def latent(
     params: Sequence[float], diff: str, avg: str, edge: Sequence[str] = (), draw: Sequence[str] = ()
-) -> list[pl.Expr]:
-    """Expressions for p_white, p_draw, p_black."""
+) -> tuple[pl.Expr, pl.Expr]:
+    """White's edge eta and the log half-width of the draw band, log c."""
     white_adv, beta, k0, k1 = params[:4]
     b_edge, b_draw = params[4 : 4 + len(edge)], params[4 + len(edge) :]
     eta = white_adv + beta * pl.col(diff) / 100.0
@@ -48,6 +48,14 @@ def ordered_logit(
     log_c = k0 + k1 * (pl.col(avg) - 2700.0) / 100.0
     for coef, col in zip(b_draw, draw, strict=True):
         log_c = log_c + coef * pl.col(col)
+    return eta, log_c
+
+
+def ordered_logit(
+    params: Sequence[float], diff: str, avg: str, edge: Sequence[str] = (), draw: Sequence[str] = ()
+) -> list[pl.Expr]:
+    """Expressions for p_white, p_draw, p_black."""
+    eta, log_c = latent(params, diff, avg, edge, draw)
     c = log_c.exp()
     p_black = _sigmoid(-c - eta)
     p_white = _sigmoid(eta - c)

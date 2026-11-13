@@ -14,6 +14,7 @@ From [FIDE's announcement](https://www.fide.com/salesforce-fide-world-championsh
 | `simulate.py` | Exact match probabilities (score-distribution convolution, closed-form tie-break stages), averaged over the drawing of lots for tie-break colours. Checked against Monte Carlo in `tests/test_simulate.py`. |
 | `report.py` | Validation, calibration, final fit, finalists' inputs, match probability, bootstrap range, back-test, Polymarket comparison → `reports/06_match_model.md`. |
 | `alternatives.py` | Multinomial logit (Newton's method) and LightGBM vs the ordered logit on the same 2025–26 games, plus each one's match probability → `reports/08_model_comparison.md`. The ordered logit is kept: multinomial ties it, LightGBM is worse. |
+| `live.py` | In-match pricing: the match price from the live score, learning this match's drawishness and Gukesh's strength from the games played (Bayesian, priors estimated from elite pairs/events), Polymarket comparison and the fair price after each possible result of the next game. |
 | `covid_check.py` | Post-COVID rating lag: junior over-performance by half-year, and training-window variants scored on the same 2025–26 games → `reports/07_covid_era.md`. |
 
 ## Data and choices
@@ -27,3 +28,14 @@ From [FIDE's announcement](https://www.fide.com/salesforce-fide-world-championsh
 - No score-dependent behaviour (leader playing safe) in the simulator: the match-context features showed no detectable effect.
 - Tie-break models ignore draw tendency and colour-specific form.
 - Bootstrap covers classical-model parameter uncertainty only, not rapid/blitz parameters or data errors.
+
+## During the match
+```
+uv run python -m models.wcc_match.live prepare                     # once, or after a new FIDE list
+uv run python -m models.wcc_match.live price --first-white gukesh --results "D D W"
+```
+Results are W / D / L from Gukesh's side. Set `--first-white` once the lot is drawn (or `--colours` with
+14 letters G/S if the schedule doesn't simply alternate). `--no-update` turns off learning from the games.
+Priors: a pair's drawishness varies around the model with SD 0.225 in the log draw band (about ±9 points of
+draw rate), a player's within-event strength with SD 0.15. Averaging over this uncertainty puts the pre-match
+price at 20.5% for Gukesh (19.3% at the point estimate).
