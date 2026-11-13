@@ -21,7 +21,7 @@ import polars as pl
 
 from features import player_features as pf
 from features.feature_tests import standardise
-from features.outcome_model import fit_ordered_logit, ordered_logit
+from features.outcome_model import fit_ordered_logit, latent, ordered_logit
 from pipeline.classify_format import OUT as CLASSIFIED
 from pipeline.classify_format import RATINGS
 
@@ -50,6 +50,11 @@ class ClassicalModel:
             ((pl.col(c).fill_null(self.means[c]) - self.means[c]) / self.sds[c]).alias(c)
             for c in self.edge + self.draw
         )
+
+    def latent(self, df: pl.DataFrame) -> pl.DataFrame:
+        """df with eta (White's edge) and log_c (draw band) columns."""
+        eta, log_c = latent(self.params, "fide_diff", "fide_avg", self.edge, self.draw)
+        return self.standardise(df).with_columns(eta.alias("eta"), log_c.alias("log_c"))
 
     def probs(self, df: pl.DataFrame) -> pl.DataFrame:
         return self.standardise(df).with_columns(
