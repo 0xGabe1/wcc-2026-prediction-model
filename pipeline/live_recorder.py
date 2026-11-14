@@ -7,7 +7,7 @@ Each poll appends one JSON line to data/raw/live/<UTC date>.jsonl (append-only r
 Bids and asks are best-first, prices in dollars (0-1), top DEPTH levels.
 
 It also prints a status line per poll: Gukesh's bid/ask on each venue (combining the Gukesh book with the
-mirrored Sindarov book), the mid gap, the cheaper venue for each side after fees, and the edge against
+mirrored Sindarov book), the mid gap, the cheaper venue for each side after taker fees (both venues charge one), and the edge against
 our model's fair price when --fair is given. Lines starting with "!!" flag a cross-venue gap worth acting on.
 
 Usage (run in a second terminal, or in the background from Claude Code):
@@ -31,7 +31,7 @@ from pipeline.price_history import KALSHI, KALSHI_TICKERS
 OUT = Path("data/raw/live")
 DEPTH = 10
 KALSHI_FEE = 0.07  # taker fee = 0.07 * contracts * p * (1 - p), rounded up to the cent per order; check kalshi.com/fees
-POLY_FEE = 0.0  # Polymarket charges no taker fee on this market; update if that changes
+POLY_FEE = 0.03  # fallback taker rate; the live rate comes from the market's feeSchedule (fee = rate * p * (1 - p))
 FLAG_GAP = 0.02  # print "!!" when the mids differ by at least this
 
 
@@ -69,9 +69,14 @@ def kalshi_fee(p: float, contracts: int = 100) -> float:
     return math.ceil(round(KALSHI_FEE * contracts * p * (1 - p) * 100, 6)) / 100 / contracts
 
 
-def buy_cost(venue: str, price: float) -> float:
+def poly_fee(p: float, rate: float = POLY_FEE, exponent: float = 1.0) -> float:
+    """Per-share taker fee: rate * (p * (1 - p)) ** exponent, rounded to 5 decimals (Polymarket docs)."""
+    return round(rate * (p * (1 - p)) ** exponent, 5)
+
+
+def buy_cost(venue: str, price: float, poly_rate: float = POLY_FEE) -> float:
     """All-in cost of one contract at `price`, taker side."""
-    return price + (kalshi_fee(price) if venue == "kalshi" else POLY_FEE * price * (1 - price))
+    return price + (kalshi_fee(price) if venue == "kalshi" else poly_fee(price, poly_rate))
 
 
 def summary(row: dict, fair: float | None = None) -> dict:
@@ -89,7 +94,7 @@ def summary(row: dict, fair: float | None = None) -> dict:
     for v in have:
         bid, ask = out[v]
         for who, price in (("gukesh", ask), ("sindarov", round(1 - bid, 4))):
-            cost = buy_cost(v, price)
+            cost = buy_cost(v, price, row.get("poly_fee_rate", POLY_FEE))
             if who not in best or cost < best[who][1]:
                 best[who] = (v, round(cost, 4))
     out["best"] = best
@@ -115,13 +120,20 @@ def status(s: dict) -> str:
     return ("!! " if flag else "   ") + "  ".join(parts)
 
 
-def poly_tokens() -> dict[str, str]:
+def poly_markets() -> tuple[dict[str, str], float]:
+    """Yes-token id per player, and the taker fee rate from the market's fee schedule."""
     event = get(f"{GAMMA}/events", {"slug": EVENT_SLUG})[0]
-    return {who.lower(): json.loads(m["clobTokenIds"])[0] for who, m in markets(event).items()}
+    ms = markets(event)
+    tokens = {who.lower(): json.loads(m["clobTokenIds"])[0] for who, m in ms.items()}
+    schedules = [m.get("feeSchedule") or {} for m in ms.values() if m.get("feesEnabled")]
+    if any(sch.get("exponent", 1) != 1 for sch in schedules):
+        raise ValueError(f"unexpected fee schedule {schedules}; update poly_fee")
+    rate = max((sch.get("rate", POLY_FEE) for sch in schedules), default=0.0)
+    return tokens, rate
 
 
-def poll(tokens: dict[str, str]) -> dict:
-    row: dict = {"t": time.time()}
+def poll(tokens: dict[str, str], poly_rate: float) -> dict:
+    row: dict = {"t": time.time(), "poly_fee_rate": poly_rate}
     for venue, fetch in (
         ("kalshi", lambda who: kalshi_book(get(f"{KALSHI}/markets/{KALSHI_TICKERS[who]}/orderbook", {"depth": DEPTH}))),
         ("poly", lambda who: poly_book(get(f"{CLOB}/book", {"token_id": tokens[who]}))),
@@ -134,12 +146,13 @@ def poll(tokens: dict[str, str]) -> dict:
 
 
 def record(every: float, hours: float, fair: float | None) -> None:
-    tokens = poly_tokens()
+    tokens, poly_rate = poly_markets()
+    print(f"Polymarket taker fee rate {poly_rate}, Kalshi {KALSHI_FEE}", file=sys.stderr)
     OUT.mkdir(parents=True, exist_ok=True)
     end = time.time() + hours * 3600
     while time.time() < end:
         start = time.time()
-        row = poll(tokens)
+        row = poll(tokens, poly_rate)
         path = OUT / f"{datetime.fromtimestamp(row['t'], UTC):%Y%m%d}.jsonl"
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")

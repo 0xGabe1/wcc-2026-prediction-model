@@ -1,6 +1,14 @@
 import pytest
 
-from pipeline.live_recorder import gukesh_quote, kalshi_book, kalshi_fee, poly_book, status, summary
+from pipeline.live_recorder import (
+    gukesh_quote,
+    kalshi_book,
+    kalshi_fee,
+    poly_book,
+    poly_fee,
+    status,
+    summary,
+)
 
 
 def book(bid: float, ask: float) -> dict:
@@ -42,13 +50,24 @@ def test_summary_picks_the_cheaper_venue_and_flags_arbitrage() -> None:
     s = summary(row, fair=0.205)
     assert s["gap"] == pytest.approx(-0.04)
     assert s["best"]["gukesh"][0] == "kalshi"
-    assert s["best"]["sindarov"] == ("poly", 0.72)
-    assert s["edge"]["sindarov"] == pytest.approx(0.795 - 0.72)
-    assert s["arb"] == pytest.approx(1 - (0.25 + kalshi_fee(0.25)) - 0.72)
+    sindarov = 0.72 + poly_fee(0.72)
+    assert s["best"]["sindarov"] == ("poly", pytest.approx(sindarov, abs=1e-4))
+    assert s["edge"]["sindarov"] == pytest.approx(0.795 - sindarov, abs=1e-4)
+    assert s["arb"] == pytest.approx(1 - (0.25 + kalshi_fee(0.25)) - sindarov, abs=1e-4)
     assert status(s).startswith("!!")
 
 
 def test_summary_survives_a_missing_venue() -> None:
     s = summary({"t": 0.0, "poly": {"gukesh": book(0.24, 0.25), "sindarov": book(0.75, 0.76)}})
-    assert "gap" not in s and s["best"]["gukesh"] == ("poly", 0.25)
+    assert "gap" not in s and s["best"]["gukesh"] == ("poly", pytest.approx(0.25 + poly_fee(0.25), abs=1e-4))
     assert "kalshi --" in status(s)
+
+
+def test_poly_fee_matches_the_docs_example() -> None:
+    assert 100 * poly_fee(0.5, rate=0.07) == pytest.approx(1.75)  # 100 shares at $0.50, crypto rate
+    assert poly_fee(0.76) == pytest.approx(0.03 * 0.76 * 0.24, abs=1e-5)
+
+
+def test_summary_uses_the_logged_fee_rate() -> None:
+    row = {"t": 0.0, "poly_fee_rate": 0.0, "poly": {"gukesh": book(0.24, 0.25), "sindarov": book(0.75, 0.76)}}
+    assert summary(row)["best"]["gukesh"] == ("poly", 0.25)
