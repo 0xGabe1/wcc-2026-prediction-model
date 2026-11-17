@@ -1,33 +1,42 @@
 # Chess Prediction → Polymarket
 
-Predict outcomes of chess games, focussing on the World Chess Championship for use in betting markets. Upskill in AI usage for interviews/ life 
+Model the 2026 World Chess Championship (Gukesh D v Javokhir Sindarov, Geneva, from 24 Nov 2026) and bet on
+the match-winner market on Polymarket / Kalshi. Also a project for upskilling in AI tooling (Claude Code).
 
-Current phase: replicate published / Kaggle chess-outcome models, then evaluate each one against market-implied probabilities.
+Current phase: the pre-match model, live pricer and market tooling are built. During the match: price each
+game with `live`, record both order books, then study how each venue reacts to results.
 
 ## Commands
-<!-- TODO: fill in with your actual tooling -->
 - Install: `uv sync`
 - Tests: `uv run pytest -q`
 - Lint/format: `uv run ruff check . && uv run ruff format .`
-- Run a model eval: `uv run python -m eval.run --model <name>`
+- Match model report: `uv run python -m models.wcc_match.report` → `reports/06_match_model.md`
+- Live price: `uv run python -m models.wcc_match.live price --first-white gukesh --results "D W"`
+  (run `live prepare` after a new FIDE list; results are W/D/L from Gukesh's side)
+- Order-book recorder (game days): `caffeinate -dims uv run python -m pipeline.live_recorder --every 20 --hours 7 --fair <p>`
+- Market data: `uv run python -m pipeline.polymarket` (holders, trades, book) and `pipeline.price_history` (minute prices)
+- Every script's docstring has its full usage.
 
 ## Layout
-<!-- TODO: adjust to match the repo -->
-- `data/raw/`: downloaded source data (game dumps, Polymarket snapshots). **Read-only: never modify or delete.**
+- `data/raw/`: source data (LumbrasGigabase PGN, FIDE monthly lists, Polymarket/Kalshi snapshots, live order-book logs). **Read-only: never modify or delete.**
 - `data/processed/`: derived datasets, rebuilt by the pipeline scripts
-- `models/<name>/`: one folder per replicated model, with a `README.md` citing the source paper or notebook
-- `eval/`: shared evaluation harness (all models are scored the same way)
+- `pipeline/`: data building (PGN → Parquet, FIDE lists, time-format classifier, moves) and market data collection
+- `features/`: pure feature code (ratings, Glicko-2, player features, outcome model, engine accuracy)
+- `models/wcc_match/`: game model, match simulator, live pricer, market analysis; its `README.md` records modelling choices and limitations
+- `reports/`: numbered write-ups, one per analysis step (`00_` … `11_`)
+- `tests/`: pytest suite, one file per module
 - `notebooks/`: exploration only; nothing in here is imported by other code
 
 ## Conventions
-- Each model outputs P(white win), P(draw), P(black win), and the three must sum to 1.
+- Game models output P(white win), P(draw), P(black win), and the three must sum to 1.
+- Training data: elite classical games from **2021 onwards** (post-COVID rating lag; see `reports/07_covid_era.md`).
 - Pin random seeds. Results must be reproducible from a clean checkout.
 
 ## Correctness rules (non-negotiable)
 - **No lookahead.** Features for a game may only use information available before that game starts (e.g. ratings *as of* the game date, not current ratings).
 - **Time-based splits only.** Never shuffle-split games across time.
-- Compare models to the market with log loss and Brier score on the *same* set of games and timestamps. Convert prices to implied probabilities and note how the overround / vig is handled.
-- When replicating a paper, record any place our numbers differ from the published ones, and why, in that model's README.
+- Compare models to the market with log loss and Brier score on the *same* set of games and timestamps. Convert prices to implied probabilities and note how the overround / vig and taker fees are handled.
+- When a result is compared with a published one, record any difference, and why, in the model's README.
 
 ## Workflow
 - For anything beyond a small fix: explore → plan → implement → test → commit.
