@@ -17,6 +17,20 @@ From [FIDE's announcement](https://www.fide.com/salesforce-fide-world-championsh
 | `live.py` | In-match pricing: the match price from the live score, learning this match's drawishness and Gukesh's strength from the games played (Bayesian, priors estimated from elite pairs/events), Polymarket comparison and the fair price after each possible result of the next game. |
 | `covid_check.py` | Post-COVID rating lag: junior over-performance by half-year, and training-window variants scored on the same 2025–26 games → `reports/07_covid_era.md`. |
 
+## In-game position model (`features/position_model.py`)
+P(W/D/L) from the Stockfish eval (50k nodes, as the engine pilot), the move number and both FIDE ratings,
+fitted on the engine pilot's 2024–25 games and tested on 2026 (`reports/12_position_model.md`).
+- Eval and rating are **not independent evidence**: adding a pre-game model and an eval-only model as separate
+  logits is 28 (×1000 log loss) worse than fitting them jointly. The eval already contains part of the rating edge.
+- The rating edge fades as the game goes on (100 points: +0.09 expected score at move 11 with a level eval,
+  +0.035 at move 50), but stays large: a stronger player keeps outplaying from equal positions.
+- Eval × average rating and |eval| × rating gap add nothing once the eval enters non-linearly (√|eval| plus a
+  draw band that narrows with |eval|). With a linear eval they appeared to help, but only as stand-ins for that shape.
+- Not compared with Ella Papanek's (SIG) published work: no copy found yet. Record any differences here once it is.
+- Limitations: no clock times (none in the training PGNs), so time trouble is invisible; ratings 2490–2760 for
+  90% of games, so conversion skill at lower levels is not tested; decided positions (|eval| > 3) are slightly
+  under-confident (draws 3% predicted vs 5–6% actual).
+
 ## Data and choices
 - Elite classical games (both FIDE ≥ 2600), **2021 onwards**, recency-weighted (2-year half-life); time-format labels from `pipeline/classify_format.py`. Feature windows (e.g. 24-month draw rate) may still look back before 2021; that is not lookahead.
 - Why 2021+: FIDE-rated play paused in 2020 while juniors kept improving, so ratings lagged strength in 2021–23 (juniors 16–19 rated 2500+ outscored their rating by ~6 points vs ~3 normally). On 2021+ data the rating-gap coefficient is smaller (0.69 → 0.45 weighted). An age × catch-up-years term did not help and is left out. See `reports/07_covid_era.md`.
