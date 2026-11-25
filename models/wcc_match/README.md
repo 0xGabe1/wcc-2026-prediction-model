@@ -27,9 +27,24 @@ fitted on the engine pilot's 2024–25 games and tested on 2026 (`reports/12_pos
 - Eval × average rating and |eval| × rating gap add nothing once the eval enters non-linearly (√|eval| plus a
   draw band that narrows with |eval|). With a linear eval they appeared to help, but only as stand-ins for that shape.
 - Not compared with Ella Papanek's (SIG) published work: no copy found yet. Record any differences here once it is.
-- Limitations: no clock times (none in the training PGNs), so time trouble is invisible; ratings 2490–2760 for
+- √|eval| has an infinite slope at 0, so evals wobbling around 0.00 swing the price (game 2, 17...Nd7: −0.03
+  moved Sindarov's win chance 0.16 → 0.24). To replace with a shape that is flat at 0.
+- Limitations: no clock times (none in the training PGNs; see the clock model below); ratings 2490–2760 for
   90% of games, so conversion skill at lower levels is not tested; decided positions (|eval| > 3) are slightly
   under-confident (draws 3% predicted vs 5–6% actual).
+
+## Clock-aware in-game model (`features/clock_model.py`)
+Lichess broadcast games (`pipeline/lichess_broadcast.py`: 14,311 elite classical games with a clock on every
+move, nearly all 2023+), train to 2025, test 2026 (`reports/13_clock_model.md`).
+- Clocks help, modestly: +4.6 (×1000 log loss, CI +2.6 to +6.6) over eval + rating on all positions, +6.4 on
+  moves 30–40. For scale, the rating term is worth ~+68.
+- The side with more time per remaining move scores better at the same eval; time trouble makes results
+  slightly more decisive. Time trouble × average rating ≈ 0: no sign that stronger players cope better.
+- Severe time trouble (< 30 s per remaining move) is only possible in zero-increment events (570 games), and
+  there the model predicts far too few draws (0.61 vs 0.77 actual). The WCC has no increment before move 40,
+  so live use must cap time trouble at the 30 s/move level (where calibration is good) until a
+  zero-increment fit is possible.
+- Shares the position model's √|eval| term, which is too steep near 0 (see below).
 
 ## Data and choices
 - Elite classical games (both FIDE ≥ 2600), **2021 onwards**, recency-weighted (2-year half-life); time-format labels from `pipeline/classify_format.py`. Feature windows (e.g. 24-month draw rate) may still look back before 2021; that is not lookahead.
