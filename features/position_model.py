@@ -112,6 +112,14 @@ def base_columns(
     }
 
 
+def register_features(extra: dict[str, Callable[[Cols], np.ndarray]]) -> None:
+    """Add features (e.g. clock terms) that other models' specs can name; existing names can't be replaced."""
+    clash = set(extra) & set(FEATURES)
+    if clash:
+        raise ValueError(f"feature names already defined: {sorted(clash)}")
+    FEATURES.update(extra)
+
+
 def design(cols: Cols, names: Sequence[str]) -> np.ndarray:
     return np.column_stack([FEATURES[n](cols) for n in names])
 
