@@ -92,3 +92,9 @@ def test_report_measures_delay_after_each_move(tmp_path) -> None:
     assert ls.first_change_after(10.0, recv) == 3.0 and ls.first_change_after(95.0, recv) is None
     out = ls.report([path])
     assert "| 1...d5 |" in out and "| 3.0 |" in out
+
+
+def test_games_in_splits_a_round_pgn() -> None:
+    text = _game() + '[White "A"]\n[Black "B"]\n\n1. e4 *'  # last game without trailing blank line
+    games = list(ls.games_in(text))
+    assert len(games) == 2 and ls.gukesh_plies(games[0]) is not None
