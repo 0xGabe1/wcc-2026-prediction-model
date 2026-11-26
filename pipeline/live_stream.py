@@ -38,13 +38,14 @@ import chess.pgn
 import numpy as np
 import websockets
 
-from pipeline.live_engine import GUKESH_NAME
+from pipeline.live_engine import GUKESH_NAME, fetch
 from pipeline.live_recorder import poly_markets
 
 OUT = Path("data/raw/live")
 POLY_WS = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 LICHESS_STREAM = "https://lichess.org/api/stream/broadcast/round/{round_id}.pgn"
 READ_TIMEOUT = 600  # s; a long think means a quiet stream, and a reconnect re-sends the PGN
+POLL_EVERY = 2.0  # s between Lichess round-PGN requests
 PING_EVERY = 10  # Polymarket drops idle sockets; it answers "PING" with "PONG"
 WINDOWS = (5, 15, 30, 60)  # seconds, for the reaction report
 
@@ -131,32 +132,54 @@ class MoveTracker:
         return new
 
 
-def lichess_reader(round_id: str, log: Log, stop: threading.Event, on_move) -> None:
-    """Blocking: hold the Lichess stream open, reconnecting until `stop` is set."""
+def games_in(text: str) -> Iterator[str]:
+    """Each game's PGN in a multi-game PGN text."""
+    sp = PgnSplitter()
+    for line in (text + "\n\n").splitlines():
+        if (g := sp.feed(line)) is not None:
+            yield g
+
+
+def lichess_reader(
+    round_id: str, log: Log, stop: threading.Event, on_move, poll: float | None = POLL_EVERY
+) -> None:
+    """Blocking, until `stop` is set: poll the round PGN every `poll` s, or hold the stream open if None.
+
+    The stream proved unreliable live in game 3 (an open connection stopped receiving updates while a
+    fresh request had them), so polling is the default.
+    """
     tracker = MoveTracker()
-    url = LICHESS_STREAM.format(round_id=round_id)
+    via = "stream" if poll is None else "poll"
+
+    def emit(text: str) -> None:
+        parsed = gukesh_plies(text)
+        if parsed is None:
+            return
+        t = time.time()
+        for ev in tracker.update(*parsed):
+            row = {"t": t, "src": "lichess", "via": via, "round": round_id, **ev}
+            log.write(row)
+            if not ev.get("backfill"):
+                on_move(row)
+
     while not stop.is_set():
         try:
+            if poll is not None:
+                for g in games_in(fetch(round_id)):
+                    emit(g)
+                stop.wait(poll)
+                continue
+            url = LICHESS_STREAM.format(round_id=round_id)
             req = urllib.request.Request(url, headers={"User-Agent": "wcc-live-stream"})
             with urllib.request.urlopen(req, timeout=READ_TIMEOUT) as resp:
                 splitter = PgnSplitter()
                 for raw in resp:
                     if stop.is_set():
                         return
-                    text = splitter.feed(raw.decode("utf-8", "replace"))
-                    if text is None:
-                        continue
-                    parsed = gukesh_plies(text)
-                    if parsed is None:
-                        continue
-                    t = time.time()
-                    for ev in tracker.update(*parsed):
-                        row = {"t": t, "src": "lichess", "round": round_id, **ev}
-                        log.write(row)
-                        if not ev.get("backfill"):
-                            on_move(row)
-        except Exception as exc:  # noqa: BLE001 - never die mid-game; network drops, timeouts on a quiet stream: reconnect
-            print(f"[lichess] {exc!r}; reconnecting", file=sys.stderr, flush=True)
+                    if (text := splitter.feed(raw.decode("utf-8", "replace"))) is not None:
+                        emit(text)
+        except Exception as exc:  # noqa: BLE001 - never die mid-game; network drops, timeouts: retry
+            print(f"[lichess] {exc!r}; retrying", file=sys.stderr, flush=True)
         stop.wait(3)
 
 
@@ -225,7 +248,7 @@ async def poly_stream(
             await asyncio.sleep(2)
 
 
-def record(round_id: str, hours: float, out: Path = OUT) -> None:
+def record(round_id: str, hours: float, out: Path = OUT, poll: float | None = POLL_EVERY) -> None:
     tokens, _ = poly_markets()
     log, state, stop = Log(out), {}, threading.Event()
     end = time.time() + hours * 3600
@@ -239,7 +262,7 @@ def record(round_id: str, hours: float, out: Path = OUT) -> None:
         print(f"{hms(row['t'])}  move  {label}", flush=True)
 
     reader = threading.Thread(
-        target=lichess_reader, args=(round_id, log, stop, on_move), daemon=True
+        target=lichess_reader, args=(round_id, log, stop, on_move, poll), daemon=True
     )
     reader.start()
     try:
@@ -347,12 +370,15 @@ def main() -> None:
     rec = sub.add_parser("record")
     rec.add_argument("--round", required=True, help="Lichess broadcast round id")
     rec.add_argument("--hours", type=float, default=7)
+    rec.add_argument(
+        "--lichess-stream", action="store_true", help="use the Lichess stream, not polling"
+    )
     rec.add_argument("--out", type=Path, default=OUT, help="log directory (default data/raw/live)")
     rep = sub.add_parser("report")
     rep.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
     if args.cmd == "record":
-        record(args.round, args.hours, args.out)
+        record(args.round, args.hours, args.out, None if args.lichess_stream else POLL_EVERY)
     else:
         print(report(args.paths))
 
