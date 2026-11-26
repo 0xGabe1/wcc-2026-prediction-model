@@ -45,6 +45,10 @@ move, nearly all 2023+), train to 2025, test 2026 (`reports/13_clock_model.md`).
   so live use must cap time trouble at the 30 s/move level (where calibration is good) until a
   zero-increment fit is possible.
 - Shares the position model's √|eval| term, which is too steep near 0 (see below).
+- Live use (`pipeline.live_engine`, from game 4): `clock_model.clock_probs` applies the WCC control (no
+  increment before move 41, 30 s after) and the 30 s/move cap; logged as `fair_clock` next to `fair`. In a
+  replay of game 3 it rose to 0.289 in the move-40 scramble (no-clock 0.26; Polymarket 0.30–0.31), see
+  `reports/14_game3_book_reaction.md`.
 
 ## Data and choices
 - Elite classical games (both FIDE ≥ 2600), **2021 onwards**, recency-weighted (2-year half-life); time-format labels from `pipeline/classify_format.py`. Feature windows (e.g. 24-month draw rate) may still look back before 2021; that is not lookahead.

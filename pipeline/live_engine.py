@@ -7,6 +7,8 @@ Per position:
   game     P(Gukesh win / draw / loss) from features.position_model (eval, move, FIDE ratings from the PGN);
            before ply START_PLY (move 11, outside the training data) the pre-game probabilities from
            models.wcc_match.live are used instead
+  +clock   the same from features.clock_model (eval, rating, both clocks; WCC increments, time trouble
+           capped at 30 s/move), logged as g_clock / fair_clock; shown next to the main price
   fair     P(win) * price_after[W] + P(draw) * price_after[D] + P(loss) * price_after[L], where price_after
            is live.price's match price after each result of this game (it carries the match's learned
            drawishness and strength shifts)
@@ -18,7 +20,7 @@ pre-game model's edge and draw band into the position model (see models/wcc_matc
 Each new position appends one JSON line to data/raw/live/<UTC date>_engine.jsonl (append-only), with the
 poll time, so it can be lined up with the order-book recorder's log:
   {"t", "round", "ply", "san", "fen", "clock_white", "clock_black", "cp", "p_white", "p_draw", "p_black",
-   "g_win", "g_draw", "g_loss", "fair", "source"}
+   "g_win", "g_draw", "g_loss", "fair", "source", "g_clock", "fair_clock"}
 
 Usage (game day, next to the order-book recorder):
   uv run python -m pipeline.live_engine --round L3j03TZq --first-white sindarov --results "D"
@@ -43,6 +45,7 @@ import chess
 import chess.engine
 import chess.pgn
 
+from features import clock_model as cm
 from features import position_model as pm
 from features.engine import NODES, START_PLY, score_cp
 from models.wcc_match import live
@@ -123,6 +126,18 @@ def game_probs(
     return pm.position_probs(model, cp, ply, game.white_elo, game.black_elo), "position"
 
 
+def clock_game_probs(
+    clock_model: dict | None, game: LiveGame, ply: int, cp: int | None
+) -> tuple[float, float, float] | None:
+    """White-view W/D/L from the clock model, when it applies (position-model range, both clocks known)."""
+    cw, cb = clocks(game, ply)
+    if clock_model is None or ply < START_PLY or cp is None or cw is None or cb is None:
+        return None
+    if game.result in RESULT_WHITE and ply == len(game.plies):
+        return RESULT_WHITE[game.result]
+    return cm.clock_probs(clock_model, cp, ply, game.white_elo, game.black_elo, cw, cb)
+
+
 def clocks(game: LiveGame, ply: int) -> tuple[float | None, float | None]:
     """White's and Black's remaining time after `ply` plies (from the latest move of each)."""
     white = next((p.clock for p in reversed(game.plies[:ply]) if p.ply % 2 == 1), None)
@@ -188,6 +203,7 @@ def line(row: dict, gukesh_white: bool) -> str:
         f"{datetime.now().strftime('%H:%M:%S')}  {move_no:>3}{dots}{row['san']:<8} eval {ev}  "
         f"G {row['g_win']:.2f}/{row['g_draw']:.2f}/{row['g_loss']:.2f}  fair {row['fair']:.3f}  "
         f"clk W {fmt_clock(row['clock_white'])} B {fmt_clock(row['clock_black'])}"
+        f"{'' if row.get('fair_clock') is None else '  | +clock G ' + '/'.join(f'{x:.2f}' for x in row['g_clock']) + f' fair {row["fair_clock"]:.3f}'}"
         f"{'' if row['source'] == 'position' else '  (' + row['source'] + ')'}"
     )
 
@@ -200,10 +216,13 @@ def price_ply(
     pregame: tuple[float, float, float],
     after: dict[str, float],
     round_id: str,
+    clock_model: dict | None = None,
 ) -> dict:
     p_white, source = game_probs(model, game, ply.ply, cp, pregame)
     g = to_gukesh(p_white, game.gukesh_white)
     cw, cb = clocks(game, ply.ply)
+    pc = clock_game_probs(clock_model, game, ply.ply, cp)
+    gc = None if pc is None else to_gukesh(pc, game.gukesh_white)
     return {
         "t": time.time(),
         "round": round_id,
@@ -221,6 +240,8 @@ def price_ply(
         "g_loss": g[2],
         "fair": fair_price(g, after),
         "source": source,
+        "g_clock": gc,
+        "fair_clock": None if gc is None else fair_price(gc, after),
     }
 
 
@@ -229,6 +250,7 @@ def run(
 ) -> None:
     pregame, after, now = match_setup(results, first_white)
     model = pm.load()
+    clock_model = pm.load(cm.PARAMS_OUT) if cm.PARAMS_OUT.exists() else None
     print(
         f"Match price now {now:.3f}. This game: Gukesh {pregame[0]:.3f} / {pregame[1]:.3f} / {pregame[2]:.3f}. "
         f"After W/D/L: {after['W']:.3f} / {after['D']:.3f} / {after['L']:.3f}"
@@ -253,7 +275,7 @@ def run(
                 print(f"{game.white} ({game.white_elo:g}) v {game.black} ({game.black_elo:g})")
             for ply in game.plies[done:]:
                 cp = evaluator(ply.fen) if ply.ply >= START_PLY else None
-                row = price_ply(game, ply, cp, model, pregame, after, round_id)
+                row = price_ply(game, ply, cp, model, pregame, after, round_id, clock_model)
                 print(line(row, game.gukesh_white), flush=True)
                 if not replay:
                     with out.open("a") as f:

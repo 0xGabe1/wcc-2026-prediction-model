@@ -119,6 +119,50 @@ LABEL = {
 
 
 # --------------------------------------------------------------------------- #
+# Live use (World Championship time control)
+# --------------------------------------------------------------------------- #
+WCC_INCREMENT_FROM = 41  # 120 min / 40 moves, then 30 min; 30 s increment only from move 41
+WCC_INCREMENT = 30.0
+TROUBLE_CAP = float(
+    np.log(TROUBLE / 30.0)
+)  # cap at 30 s/move: below that the fit is miscalibrated (report 13)
+
+
+def wcc_increment(ply: int) -> float:
+    """Increment in force for the moves still to come, after `ply` plies (both sides past move 40)."""
+    return WCC_INCREMENT if ply >= 2 * (WCC_INCREMENT_FROM - 1) else 0.0
+
+
+def clock_probs(
+    params: dict,
+    cp: float,
+    ply: int,
+    white_elo: float,
+    black_elo: float,
+    clock_white: float,
+    clock_black: float,
+) -> tuple[float, float, float]:
+    """P(White win, draw, Black win) from a saved clock model, World Championship time control.
+
+    Clocks are each side's time after its latest move. Time trouble is capped at TROUBLE_CAP.
+    """
+    spec = pm.Spec(params["name"], tuple(params["eta"]), tuple(params["log_c"]))
+    cols = pm.base_columns(
+        np.array([cp]), np.array([ply]), np.array([white_elo]), np.array([black_elo])
+    ) | clock_columns(
+        np.array([ply]),
+        np.array([clock_white]),
+        np.array([clock_black]),
+        np.array([True]),
+        np.array([wcc_increment(ply)]),
+    )
+    cols["tt_white"] = np.minimum(cols["tt_white"], TROUBLE_CAP)
+    cols["tt_black"] = np.minimum(cols["tt_black"], TROUBLE_CAP)
+    p = pm.predict(spec, np.array(params["coef"]), cols)[0]
+    return float(p[0]), float(p[1]), float(p[2])
+
+
+# --------------------------------------------------------------------------- #
 # Data
 # --------------------------------------------------------------------------- #
 def load_games() -> pl.DataFrame:
