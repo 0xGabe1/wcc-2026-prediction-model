@@ -82,3 +82,14 @@ def test_clocks_take_each_sides_latest_move() -> None:
     assert clocks(g, 1) == (3599.0, None)
     assert clocks(g, 4) == (3597.0, 3596.0)
     assert fmt_clock(5400.0) == "1:30" and fmt_clock(None) == "--:--"
+
+
+def test_clock_game_probs_applies_only_in_range() -> None:
+    from pipeline.live_engine import clock_game_probs
+    from tests.test_clock_model import CLOCK_PARAMS
+
+    assert clock_game_probs(None, _game(), 30, 0) is None
+    assert clock_game_probs(CLOCK_PARAMS, _game(), 10, 0) is None  # before the position model
+    p = clock_game_probs(CLOCK_PARAMS, _game(), 30, 0)
+    assert p is not None and sum(p) == pytest.approx(1.0)
+    assert clock_game_probs(CLOCK_PARAMS, _game(result="1-0"), 30, 0) == (1.0, 0.0, 0.0)

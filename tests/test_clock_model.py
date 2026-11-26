@@ -90,3 +90,28 @@ def test_clock_specs_fit_and_predict() -> None:
 def test_register_features_refuses_to_overwrite() -> None:
     with pytest.raises(ValueError):
         pm.register_features({"ev": lambda c: c["ev"]})
+
+
+def test_wcc_increment_only_from_move_41() -> None:
+    assert cm.wcc_increment(79) == 0 and cm.wcc_increment(80) == cm.WCC_INCREMENT
+
+
+CLOCK_PARAMS = {
+    "name": "clock_draw",
+    "eta": list(cm.SPECS["clock_draw"].eta),
+    "log_c": list(cm.SPECS["clock_draw"].log_c),
+    "coef": [0.0, 0.0, 1.2, 0.2, 0.7, -0.1, 0.17, 0.21, 0.6, 0.2, -0.4, 0.1, 0.0, -0.11],
+}
+
+
+def test_clock_probs_shorter_clock_hurts_and_trouble_is_capped() -> None:
+    args = (CLOCK_PARAMS, 0.0, 60, 2700.0, 2700.0)  # level, move 30, 10 moves to the control
+    even = cm.clock_probs(*args, 3000.0, 3000.0)
+    short = cm.clock_probs(*args, 300.0, 3000.0)  # White 30 s/move
+    assert sum(short) == pytest.approx(1.0) and short[0] < even[0] and short[2] > even[2]
+    # With the time-left term switched off, only time trouble acts, and it is frozen below 30 s/move.
+    no_lt = {**CLOCK_PARAMS, "coef": list(CLOCK_PARAMS["coef"])}
+    no_lt["coef"][no_lt["eta"].index("lt_diff")] = 0.0
+    a = (no_lt, 0.0, 60, 2700.0, 2700.0)
+    assert cm.clock_probs(*a, 300.0, 3000.0) == pytest.approx(cm.clock_probs(*a, 100.0, 3000.0))
+    assert cm.clock_probs(*a, 600.0, 3000.0) != pytest.approx(cm.clock_probs(*a, 300.0, 3000.0))
