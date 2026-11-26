@@ -14,6 +14,7 @@ game with `live`, record both order books, then study how each venue reacts to r
 - Live price: `uv run python -m models.wcc_match.live price --first-white gukesh --results "D W"`
   (run `live prepare` after a new FIDE list; results are W/D/L from Gukesh's side)
 - Order-book recorder (game days): `caffeinate -dims uv run python -m pipeline.live_recorder --every 20 --hours 7 --fair <p>`
+- Stream book + moves (game days): `caffeinate -dims uv run python -m pipeline.live_stream record --round <lichess round id> --hours 7`; afterwards `pipeline.live_stream report <log>` gives book reaction delays per move
 - Market data: `uv run python -m pipeline.polymarket` (holders, trades, book) and `pipeline.price_history` (minute prices)
 - Every script's docstring has its full usage.
 
