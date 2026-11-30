@@ -15,6 +15,7 @@ game with `live`, record both order books, then study how each venue reacts to r
   (run `live prepare` after a new FIDE list; results are W/D/L from Gukesh's side)
 - Order-book recorder (game days): `caffeinate -dims uv run python -m pipeline.live_recorder --every 20 --hours 7 --fair <p>`
 - Stream book + moves (game days): `caffeinate -dims uv run python -m pipeline.live_stream record --round <lichess round id> --hours 7`; afterwards `pipeline.live_stream report <log>` gives book reaction delays per move
+- Live trader, per-game markets (dry run unless `--live`; `touch STOP` to stop): `caffeinate -dims uv run python -m pipeline.live_trader --game <n> [--live --budget 100]`; needs `POLY_PRIVATE_KEY`, `POLY_SIGNATURE_TYPE`, `POLY_FUNDER` in `.env` for live
 - Market data: `uv run python -m pipeline.polymarket` (holders, trades, book) and `pipeline.price_history` (minute prices)
 - Every script's docstring has its full usage.
 
