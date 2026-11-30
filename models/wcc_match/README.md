@@ -72,3 +72,17 @@ Results are W / D / L from Gukesh's side. Set `--first-white` once the lot is dr
 Priors: a pair's drawishness varies around the model with SD 0.225 in the log draw band (about ±9 points of
 draw rate), a player's within-event strength with SD 0.15. Averaging over this uncertainty puts the pre-match
 price at 20.5% for Gukesh (19.3% at the point estimate).
+
+## Market biases in the per-game markets (`market_bias.py`, report 15)
+Tested on the 92 closed classical per-game Polymarket markets (Candidates 2026, WCC 2026 games 2-5), using
+trade prices (the API's minute history is the book midpoint, meaningless in thin books).
+- Draws: in liquid games draws happened about 12 pp more often than priced, but the 95% interval includes
+  zero. The favourite-longshot slope is about 0.8 with a wide interval, so it is consistent with the
+  favourite-longshot bias reported for football and tennis, and with the reverse bias Angelini, De Angelis &
+  Singleton (2022) find on Betfair; it cannot tell them apart.
+- Moves: no tradable overshoot. Choi & Hui (2014) report overreaction to surprising goals in in-play football,
+  with a small profit from fading two minutes later. Here a naive fade at the last trade price shows a similar
+  profit (+6c a share at 10c+ moves), but it disappears at executable prices (bid after a rise, ask after a
+  fall): fading and following both lose about the spread plus fee. The difference: their prices were
+  Betfair's liquid exchange quotes; ours are last trades in thin books, where the trade that makes a move sits
+  at the far side of the spread. A like-for-like comparison would need quoted prices.
