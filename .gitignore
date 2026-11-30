@@ -10,3 +10,6 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 logs/
+
+# live_trader kill switch
+STOP
