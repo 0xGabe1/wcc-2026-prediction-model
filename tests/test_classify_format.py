@@ -40,6 +40,7 @@ def game(event: str, rnd: str, day: date | None, white: str = "A", black: str = 
         "year": day.year if day else kw.get("year"),
         "White": white, "Black": black, "WhiteFideId": kw.get("wid"), "BlackFideId": kw.get("bid"),
         "WhiteElo": kw.get("welo"), "BlackElo": kw.get("belo"), "TimeControl": kw.get("tc"),
+        "Result": kw.get("result", "1-0"), "n_moves": kw.get("moves", 40),
     }
 
 
@@ -50,6 +51,7 @@ def run(rows: list[dict]) -> list[tuple[str, str]]:
             "Event": pl.Utf8, "Site": pl.Utf8, "Round": pl.Utf8, "date": pl.Date, "year": pl.Int16,
             "White": pl.Utf8, "Black": pl.Utf8, "WhiteFideId": pl.Utf8, "BlackFideId": pl.Utf8,
             "WhiteElo": pl.Int32, "BlackElo": pl.Int32, "TimeControl": pl.Utf8,
+            "Result": pl.Utf8, "n_moves": pl.Int32,
         },
     ).lazy()
     out = classify(lf, LABELS, RATINGS).sort("game_id").collect()
@@ -132,3 +134,30 @@ def test_elo_tags_matching_standard_list_are_not_evidence() -> None:
         game("Club Champs", f"{r}", d, "A", "B", wid="1", bid="2", welo=2700, belo=2600) for r in (1, 2, 3)
     ])
     assert result == [("unknown", "none")] * 3
+
+
+def test_rapid_series_and_chess960_without_format_words() -> None:
+    d = date(2024, 3, 1)
+    result = run([
+        game("TechM GCL 2024", "1", d, "A", "B"),
+        game("Triveni - upGrad: Wei, Yi - So, Wesley", "1", date(2024, 3, 2), "C", "D"),
+        game("FTX Crypto Cup 2022", "1", date(2024, 3, 3), "E", "F"),
+        game("2025 Speed Chess Championship", "1", date(2024, 3, 4), "G", "H"),
+        game("Champions Showdown 9LX", "1", date(2024, 3, 5), "I", "J"),
+        game("Esipenko-Rapport m cl", "1", date(2024, 3, 6), "K", "L"),  # classical match: untouched
+    ])
+    assert [r[0] for r in result] == ["rapid", "rapid", "rapid", "blitz", "exclude", "classical"]
+
+
+def test_per_day_rejects_a_pair_meeting_twice_in_a_day() -> None:
+    d1, d2 = date(2024, 4, 1), date(2024, 4, 2)
+    result = run([
+        # Rapid knockout: game 1 and game 2 of one pairing on the same day (each its own broadcast event).
+        game("3rd Place Match | Game 1: A - B", "31.1", d1, "A", "B", result="1-0", moves=48),
+        game("3rd Place Match | Game 2: B - A", "32.1", d1, "B", "A", result="1/2-1/2", moves=64),
+        # The same classical game recorded by two sources: still one game.
+        game("City Open", "1", d2, "C", "D", moves=50),
+        game("City Open 2024", "1", d2, "C", "D", moves=47),  # truncated copy
+    ])
+    assert [r[0] for r in result[:2]] == ["unknown", "unknown"]
+    assert result[2:] == [("classical", "per_day")] * 2
