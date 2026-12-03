@@ -6,8 +6,10 @@ Rules, first match wins (`tc_source` records which one decided):
   2. exclude    simul / blindfold / Chess960 / correspondence events, and online play
   3. tag        the PGN TimeControl tag (pipeline.time_control)
   4. keyword    rapid / blitz / armageddon in the event name; tiebreak / playoff -> exclude
-  5. per_day    classical when the player played <= 2 games that day and the event
-                played <= 2 rounds that date (dates that look real)
+  5. per_day    classical when the player played <= 2 games that day, the event
+                played <= 2 rounds that date (dates that look real), and the two players
+                did not meet twice that day (a classical match never plays two games
+                between the same pair on one day; rapid knockouts do, e.g. GCL 2025)
   6. elo_tag    the game's Elo tags match the players' FIDE rapid or blitz rating
                 that month (or the month before) rather than their standard rating.
                 Rapid/blitz only: a standard match is too weak (67% precision).
@@ -33,12 +35,21 @@ LABELS = Path("data/labels/event_formats.csv")
 RATINGS = Path("data/processed/fide_ratings")
 OUT = Path("data/processed/games_classified.parquet")
 
-EXCLUDE_EVENT = r"(?i)simul|blind|960|fischer ?random|freestyle|\bcorr|iccf|correspondence"
+EXCLUDE_EVENT = r"(?i)simul|blind|960|9lx|fischer ?random|freestyle|\bcorr|iccf|correspondence"
 ONLINE_SITE = r"(?i)chess\.com|chess24|lichess\.org|playchess|internet|\bicc\b|tornelo|\bINT$"
 ONLINE_EVENT = r"(?i)online|internet|^rated |titled (arena|tuesday)|bullet"
 RAPID_EVENT = r"(?i)rapid|rpd|schnell"
 BLITZ_EVENT = r"(?i)blitz|lightning|armageddon"
 TIEBREAK_EVENT = r"(?i)tie-?break|play-?off"
+# Rapid series whose event names carry no format word (games often lack a TimeControl tag):
+# Global Chess League (also broadcast per team match, "Triveni - upGrad: White - Black"),
+# Champions Chess Tour events (FTX Crypto Cup, Oslo Esports Cup, CCT Finals)
+GCL_TEAMS = r"(Alpine|Fyers|Ganges|PBG|Triveni|upGrad|Mumba|Alaskan|Gambits|Chingari)"
+RAPID_SERIES = (
+    r"(?i)global chess league|\bgcl\b|crypto cup|esports cup|\bcct\b|champions chess tour"
+    rf"|^{GCL_TEAMS}[^:]* - {GCL_TEAMS}[^:]*: "
+)
+BLITZ_SERIES = r"(?i)speed chess championship"
 
 
 # --------------------------------------------------------------------------- #
@@ -122,6 +133,8 @@ def keyword_format() -> pl.Expr:
     return (
         pl.when(event.str.contains(TIEBREAK_EVENT)).then(pl.lit("exclude"))
         .when(section.is_not_null()).then(section)
+        .when(event.str.contains(BLITZ_SERIES)).then(pl.lit("blitz"))
+        .when(event.str.contains(RAPID_SERIES)).then(pl.lit("rapid"))
         .when(rapid & ~blitz).then(pl.lit("rapid"))
         .when(blitz & ~rapid).then(pl.lit("blitz"))
         .otherwise(None)
@@ -130,7 +143,8 @@ def keyword_format() -> pl.Expr:
 
 
 def per_day_load(lf: pl.LazyFrame) -> pl.LazyFrame:
-    """Add games_per_day (most games either player played that date) and rounds_on_date."""
+    """Add games_per_day (most games either player played that date), rounds_on_date and pair_games
+    (distinct games the two players played against each other that date, either colour)."""
     per_player = (
         pl.concat([
             lf.select(pl.col("white_key").alias("player"), "date"),
@@ -145,18 +159,29 @@ def per_day_load(lf: pl.LazyFrame) -> pl.LazyFrame:
         .group_by("event_key", "date")
         .agg(pl.col("round_no").n_unique().alias("rounds_on_date"))
     )
+    pair = pl.concat_list(pl.min_horizontal("white_key", "black_key"), pl.max_horizontal("white_key", "black_key"))
+    per_pair = (
+        lf.filter(pl.col("date").is_not_null())
+        .with_columns(pair.alias("pair"))
+        # the same game is often in the data twice, with move counts that differ by a few moves: count
+        # distinct results, so a duplicate is one game and two games with the same result are missed
+        .group_by("pair", "date")
+        .agg(pl.col("Result").n_unique().alias("pair_games"))
+    )
     return (
         lf.join(per_player.rename({"player": "white_key", "n": "white_n"}), on=["white_key", "date"], how="left")
         .join(per_player.rename({"player": "black_key", "n": "black_n"}), on=["black_key", "date"], how="left")
         .join(per_event, on=["event_key", "date"], how="left")
+        .with_columns(pair.alias("pair"))
+        .join(per_pair, on=["pair", "date"], how="left")
         .with_columns(pl.max_horizontal("white_n", "black_n").alias("games_per_day"))
-        .drop("white_n", "black_n")
+        .drop("white_n", "black_n", "pair")
     )
 
 
 def per_day_format() -> pl.Expr:
     return (
-        pl.when((pl.col("games_per_day") <= 2) & (pl.col("rounds_on_date") <= 2))
+        pl.when((pl.col("games_per_day") <= 2) & (pl.col("rounds_on_date") <= 2) & (pl.col("pair_games") <= 1))
         .then(pl.lit("classical"))
         .otherwise(None)
         .alias("per_day_format")

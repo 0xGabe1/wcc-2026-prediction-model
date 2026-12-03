@@ -55,6 +55,17 @@ move, nearly all 2023+), train to 2025, test 2026 (`reports/13_clock_model.md`).
 - Why 2021+: FIDE-rated play paused in 2020 while juniors kept improving, so ratings lagged strength in 2021–23 (juniors 16–19 rated 2500+ outscored their rating by ~6 points vs ~3 normally). On 2021+ data the rating-gap coefficient is smaller (0.69 → 0.45 weighted). An age × catch-up-years term did not help and is left out. See `reports/07_covid_era.md`.
 - Feature selection: `reports/05_feature_tests.md` (train 2016–2023, test 2024+). Form, rating trend, Glicko-2 and match context showed no reliable gain over FIDE ratings and are left out.
 - Rapid/blitz models use games where both players are ≥ 2500 on that list, 2021 onwards (more data; the average-rating term handles level).
+- Classifier leak, fixed 3 Dec 2026: the per-day rule had labelled untagged rapid / blitz / armageddon games as
+  classical: Global Chess League (incl. its per-team-match broadcast names), Champions Chess Tour events, the
+  2025 Speed Chess Championship (tag "60+1" is 1 min + 1 s), Champions Showdown 9LX (Chess960), American Cup
+  tiebreaks, and Norway Chess armageddons. Fixes: a pair that meets twice on one day with different results is
+  not classical; name rules for those series; hand labels (Norway Chess main/women events excluded whole, since
+  dropping only the drawn classical games would bias draw rates). Elite 2021+ training games 8,096 → 7,776
+  (draw rate 62.4% → 63.0%); position-model games 6,562 → 6,358. Effects: Gukesh–Sindarov draw band log c
+  0.282 → 0.358; position model's avg-rating draw term 0.043 → 0.092, test log loss 0.6113 → 0.6033 (on the
+  cleaned test set, so not directly comparable); match after game 6: Gukesh 0.039 → 0.036, game 7 draw
+  0.546 → 0.565. Remaining known gap: a knockout's classical game 2 is dropped when a same-day tiebreak follows
+  (small; slightly fewer drawn game-2s kept).
 
 ## Known limitations
 - The 2021 and 2023 World Championship matches are missing from LumbrasGigabase, so the back-test has only 2016, 2018 and 2024.
