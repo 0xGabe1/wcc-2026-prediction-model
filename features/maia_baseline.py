@@ -25,6 +25,7 @@ Usage:
   uv run python -m features.maia_baseline export     # games -> data/processed/maia3/all_games.parquet
   (then maia3_eval/score_positions.py in Maia-3's own environment; see maia3_eval/README.md)
   uv run python -m features.maia_baseline report [OUT] > reports/16_maia_baseline.md
+  uv run python -m features.maia_baseline compare SCORES1 SCORES2 ...   # paired, vs SCORES1
 """
 
 from __future__ import annotations
@@ -224,12 +225,60 @@ def export(out: Path = MAIA_DIR / "all_games.parquet") -> None:
     print(f"{games.height:,} games -> {out}", file=sys.stderr)
 
 
+def compare(paths: list[Path], specs: tuple[str, ...] = ("clock+value", "clock+entropy")) -> None:
+    """Paired comparison of several Maia scorings (e.g. released vs fine-tuned weights).
+
+    Each spec is fitted once per scoring, on the positions every scoring covers, and its per-game test
+    log loss is compared with the first scoring's (paired 95% interval over games; positive = better).
+    """
+    configure_tables()
+    keys = None
+    for p in paths:
+        k = pl.read_parquet(p, columns=["game_id", "ply"])
+        keys = k if keys is None else keys.join(k, on=["game_id", "ply"])
+    assert keys is not None
+    pos = cm.positions(cm.load_games()).drop_nulls(["cp", "clock_white", "clock_black"])
+    pos = pos.join(keys, on=["game_id", "ply"])
+    loss: dict[tuple[str, str], np.ndarray] = {}
+    for p in paths:
+        d = pos.join(pl.read_parquet(p), on=["game_id", "ply"]).sort("game_id", "ply")
+        tr, te = d.filter(pl.col("year") <= cm.TRAIN_TO), d.filter(pl.col("year") >= cm.TEST_FROM)
+        y_tr, y_te = (
+            pm.outcome_index(tr["score"].to_numpy()),
+            pm.outcome_index(te["score"].to_numpy()),
+        )
+        gid = te["game_id"].to_numpy()
+        for s in specs:
+            prob = pm.predict(SPECS[s], pm.fit(SPECS[s], cols_of(tr), y_tr), cols_of(te))
+            loss[(s, p.stem)] = pm.game_means(pm.position_loss(prob, y_te), gid)
+        print(f"  scored {p.stem}", file=sys.stderr)
+    base = paths[0].stem
+    rows = []
+    for s in specs:
+        for p in paths:
+            imp = pm.paired_ci(loss[(s, base)], loss[(s, p.stem)]) if p.stem != base else None
+            rows.append(
+                {
+                    "model": LABEL[s],
+                    "maia_scores": p.stem,
+                    "log_loss": round(float(loss[(s, p.stem)].mean()), 4),
+                    f"vs_{base}_x1000": "—"
+                    if imp is None
+                    else "{:+.1f} ({:+.1f} to {:+.1f})".format(*(v * 1000 for v in imp)),
+                }
+            )
+    print(f"Test positions: {te.height:,} in {len(np.unique(gid)):,} games (2026).\n")
+    print(pl.DataFrame(rows))
+
+
 def main() -> None:
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "export":
         export()
     elif cmd == "report":
         report(Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_SCORES)
+    elif cmd == "compare" and len(sys.argv) > 3:
+        compare([Path(p) for p in sys.argv[2:]])
     else:
         raise SystemExit(__doc__)
 
