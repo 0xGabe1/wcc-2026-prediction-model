@@ -28,6 +28,7 @@ The project covers the whole path, from a raw 13-million-game PGN database to an
 | Does the book react to individual moves? | No. Within 5–60 s of a move, quote changes are no more frequent than in random windows. The market repriced in slow steps, minutes later. | [14](reports/14_game3_book_reaction.md) |
 | Do per-game markets underprice draws? | Suggestive but not established: +11.6 pp (95% CI −2.7 to +25.1) over 38 liquid games. Fading large moves is not profitable after the spread. | [15](reports/15_market_bias.md) |
 | Does the clock matter beyond the engine eval? | Yes, modestly: +5.6 ×10⁻³ log loss overall and +8.0 in the run-up to move 40. | [13](reports/13_clock_model.md) |
+| Does a human-move model (Maia-3) help? | Yes, a lot more than the clock: adding Maia-3's draw probability to the live model gives +25.8 ×10⁻³ (95% CI 23.0–28.5) on unseen 2026 games. Off the shelf it is badly calibrated for classical chess; it only helps as an extra input. Material is not yet ruled out as the cause. | [16](reports/16_maia_baseline.md) |
 
 Each step has a numbered write-up in [`reports/`](reports/). The modelling choices and known limitations are in
 [`models/wcc_match/README.md`](models/wcc_match/README.md).
@@ -50,6 +51,7 @@ pipeline/         data building (PGN, FIDE lists, format classifier, moves) and 
 features/         pure feature code: ratings, Glicko-2, player features, outcome/position/clock models
 models/wcc_match/ game model, match simulator, live pricer, market analysis
 reports/          numbered write-ups, one per analysis step
+maia3_eval/       runs the Maia-3 human-move model (AGPL-3.0, own environment; see its README)
 tests/            pytest suite, one file per module
 data/labels/      hand-labelled event formats (with sources) used by the classifier
 ```
@@ -86,4 +88,5 @@ worked under: correctness rules, conventions, and the commands it may run.
 
 ## License
 
-[MIT](LICENSE). The code only: the source data keeps its own licences (Lichess broadcast data is CC BY-SA 4.0).
+[MIT](LICENSE), except `maia3_eval/`, which imports Maia-3 and is therefore AGPL-3.0. The licence covers the code
+only: the source data keeps its own licences (Lichess broadcast data is CC BY-SA 4.0).
