@@ -21,3 +21,24 @@ uv run python -m features.maia_baseline report > reports/16_maia_baseline.md
 ```
 
 Maia-3 5M scores about 966k positions in 7–8 minutes on an M-series Mac's GPU (MPS).
+
+## Fine-tuning on classical games
+
+| Script | What |
+|---|---|
+| `build_dataset.py` | Over-the-board classical games 2021–2025, both players rated 2000+ (`uv run python -m pipeline.extract_moves --maia`), encoded as 64 bytes per position plus the move played, the result, both ratings and the legal moves. Train 2021–24, validate 2025; 2026 (the test year of reports 16–17) is never used. |
+| `check_encoding.py` | Checks that the training batches (one-hot history planes, legal-move masks, move and result labels) are identical to Maia-3's own inference input. Run it after every dataset build. |
+| `finetune.py` | Stage `value`: only the value head, to fix the blitz draw rate. Stage `full`: all weights, policy and value losses. Policy loss and accuracy are over legal moves only. |
+
+```bash
+M=../maia3/.venv/bin/python
+$M maia3_eval/build_dataset.py data/processed/maia3/ft_games.parquet
+$M maia3_eval/check_encoding.py data/processed/maia3/ft_games.parquet data/processed/maia3/ft
+$M maia3_eval/finetune.py --stage value --steps 10000
+$M maia3_eval/score_positions.py data/processed/maia3/all_games.parquet \
+    data/processed/maia3/maia3-5m-value_off0.parquet --checkpoint data/processed/maia3/ckpt/maia3-5m-value.pt
+uv run python -m features.maia_baseline report data/processed/maia3/maia3-5m-value_off0.parquet
+```
+
+The released model's policy is only meaningful over legal moves: unmasked, 78% of its top choices on these
+games are illegal, because it was trained with a legal-move mask.

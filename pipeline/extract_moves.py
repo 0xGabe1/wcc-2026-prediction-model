@@ -5,11 +5,15 @@ game_id is the game's position in the PGN (the row order of data/processed/games
 so one streaming pass picks out the wanted games. White / Black are kept so the
 match can be checked against the header table.
 
-Selection: every classical game since 2019 involving a player who played an elite
-(both FIDE >= 2600) classical game from 2021 onwards.
+Selections:
+  default  every classical game since 2019 involving a player who played an elite
+           (both FIDE >= 2600) classical game from 2021 onwards -> data/processed/moves.parquet
+  --maia   Maia-3 fine-tuning set: over-the-board classical games MAIA_FROM-MAIA_TO with both
+           players rated >= MAIA_MIN_ELO -> data/processed/maia3/ft_games.parquet (adds white_elo,
+           black_elo, score, year). Ends before 2026, the test year of reports 16-17.
 
 Usage:
-  uv run python -m pipeline.extract_moves
+  uv run python -m pipeline.extract_moves [--maia]
 """
 
 from __future__ import annotations
@@ -27,6 +31,9 @@ from pipeline.pgn_to_parquet import iter_games
 PGN = Path("data/raw/LumbrasGigabase_OTB_Complete.pgn")
 OUT = Path("data/processed/moves.parquet")
 ELITE, ELITE_FROM, HISTORY_FROM = 2600, 2021, 2019
+MAIA_OUT = Path("data/processed/maia3/ft_games.parquet")
+CLASSIFIED = Path("data/processed/games_classified.parquet")
+MAIA_FROM, MAIA_TO, MAIA_MIN_ELO = 2021, 2025, 2000
 
 
 def selected_games(features: pl.DataFrame) -> pl.DataFrame:
@@ -41,6 +48,24 @@ def selected_games(features: pl.DataFrame) -> pl.DataFrame:
         (pl.col("year") >= HISTORY_FROM)
         & (pl.col("white_id").is_in(players) | pl.col("black_id").is_in(players))
     ).select("game_id", "year", "white_id", "black_id")
+
+
+def maia_games(classified: pl.DataFrame) -> pl.DataFrame:
+    """game_id, white_elo, black_elo, score, year of the Maia-3 fine-tuning set."""
+    return classified.filter(
+        (pl.col("format") == "classical")
+        & ~pl.col("is_online")
+        & pl.col("year").is_between(MAIA_FROM, MAIA_TO)
+        & (pl.col("WhiteElo") >= MAIA_MIN_ELO)
+        & (pl.col("BlackElo") >= MAIA_MIN_ELO)
+        & pl.col("score").is_not_null()
+    ).select(
+        "game_id",
+        pl.col("WhiteElo").alias("white_elo"),
+        pl.col("BlackElo").alias("black_elo"),
+        "score",
+        "year",
+    )
 
 
 def pick(games: Iterable[dict], wanted: set[int]) -> Iterator[dict]:
@@ -59,7 +84,12 @@ def pick(games: Iterable[dict], wanted: set[int]) -> Iterator[dict]:
 
 
 def main() -> None:
-    wanted = selected_games(pl.read_parquet(pf.OUT))
+    maia = "--maia" in sys.argv
+    if maia:
+        cols = ["game_id", "format", "is_online", "year", "WhiteElo", "BlackElo", "score"]
+        wanted = maia_games(pl.read_parquet(CLASSIFIED, columns=cols))
+    else:
+        wanted = selected_games(pl.read_parquet(pf.OUT))
     ids = set(wanted["game_id"].to_list())
     print(f"extracting {len(ids):,} games", file=sys.stderr)
     t0, rows = time.time(), []
@@ -89,8 +119,13 @@ def main() -> None:
     )
     if mismatched.height:
         raise SystemExit("game_id mapping is wrong; not writing")
-    out.write_parquet(OUT, compression="zstd")
-    print(f"wrote {OUT} in {time.time() - t0:,.0f}s", file=sys.stderr)
+    dest = OUT
+    if maia:
+        out = out.join(wanted, on="game_id").drop("White", "Black")
+        dest = MAIA_OUT
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    out.write_parquet(dest, compression="zstd")
+    print(f"wrote {dest} in {time.time() - t0:,.0f}s", file=sys.stderr)
 
 
 if __name__ == "__main__":

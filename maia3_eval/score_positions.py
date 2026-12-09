@@ -17,7 +17,7 @@ input. --elo-offset is added to both ratings (Maia was trained on Lichess blitz 
 
 Usage (from the repository root, with Maia-3 installed in its own venv):
   <maia3 venv>/bin/python maia3_eval/score_positions.py IN.parquet OUT.parquet \
-      [--model maia3-5m] [--device mps] [--elo-offset 0] [--start-ply 20] [--batch 512]
+      [--model maia3-5m] [--checkpoint CKPT] [--device mps] [--elo-offset 0] [--start-ply 20] [--batch 512]
 """
 
 from __future__ import annotations
@@ -74,9 +74,15 @@ def main() -> None:
     ap.add_argument("--start-ply", type=int, default=20)
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--limit", type=int, default=0, help="only the first N games (timing runs)")
+    ap.add_argument(
+        "--checkpoint", default=None, help="fine-tuned state dict from finetune.py (same --model)"
+    )
     a = ap.parse_args()
 
     eng = load(a.model, a.device)
+    if a.checkpoint:
+        eng.model.load_state_dict(torch.load(a.checkpoint, map_location=a.device))
+        eng.model.eval()
     cfg, model, moves_dict = eng.cfg, eng.model, eng.all_moves_dict
     games = pl.read_parquet(a.inp)
     if a.limit:
