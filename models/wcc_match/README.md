@@ -50,6 +50,18 @@ move, nearly all 2023+), train to 2025, test 2026 (`reports/13_clock_model.md`).
   replay of game 3 it rose to 0.289 in the move-40 scramble (no-clock 0.26; Polymarket 0.30–0.31), see
   `reports/14_game3_book_reaction.md`.
 
+## Maia-3 human-move model (`features/maia_baseline.py`, report 16)
+Maia-3 5M (CSSLab; Lichess blitz 2023–25; no clock input) run zero-shot over the same broadcast games and split
+as the clock model, via `maia3_eval/` (AGPL, own environment).
+- Its draw probability, added to the clock model's draw band, gives +25.8 ×10⁻³ log loss on 2026; its edge adds
+  nothing beyond the Stockfish eval. It is not yet in the live pricer.
+- Not yet ruled out: material or piece structure explaining the draw signal; rating offsets (Maia uses Lichess
+  blitz ratings, we pass FIDE); the larger models; fine-tuning on classical games.
+- **Difference from the published result:** top-1 move match here is 50.5% (elite classical, FIDE 2500–2800);
+  the paper reports about 55% for Maia-3 5M on its Lichess blitz test set. Likely reasons: a different population
+  and format (classical games played by grandmasters are further from its training data), a different rating
+  scale for the inputs, and our positions starting at move 11, after the opening book.
+
 ## Data and choices
 - Elite classical games (both FIDE ≥ 2600), **2021 onwards**, recency-weighted (2-year half-life); time-format labels from `pipeline/classify_format.py`. Feature windows (e.g. 24-month draw rate) may still look back before 2021; that is not lookahead.
 - Why 2021+: FIDE-rated play paused in 2020 while juniors kept improving, so ratings lagged strength in 2021–23 (juniors 16–19 rated 2500+ outscored their rating by ~6 points vs ~3 normally). On 2021+ data the rating-gap coefficient is smaller (0.69 → 0.45 weighted). An age × catch-up-years term did not help and is left out. See `reports/07_covid_era.md`.

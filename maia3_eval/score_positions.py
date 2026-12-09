@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# This file imports Maia-3 (AGPL-3.0, https://github.com/CSSLab/maia3), so it is licensed under the AGPL,
+# unlike the rest of this repository (MIT). It runs in Maia-3's own environment, not the project's.
+"""
+Score every position of a set of games with Maia-3: the value head's P(W/D/L) and the policy's
+probability of the move actually played.
+
+Input parquet columns: game_id, movetext (PGN), white_elo, black_elo.
+Output parquet, one row per position after ply `ply` (ply >= --start-ply; the last position of a game
+too): game_id, ply, p_white, p_draw, p_black (value head, White's view), p_played (policy probability
+of the move played next), rank_played (1 = Maia's top move), legal (number of legal moves), p_top
+(probability of Maia's top move), entropy (of the policy, nats: how spread Maia's prediction is).
+p_played / rank_played are null for the final position.
+
+Maia-3 sees the last 8 positions and both players' ratings (the mover's as SelfElo). It has no clock
+input. --elo-offset is added to both ratings (Maia was trained on Lichess blitz ratings, not FIDE).
+
+Usage (from the repository root, with Maia-3 installed in its own venv):
+  <maia3 venv>/bin/python maia3_eval/score_positions.py IN.parquet OUT.parquet \
+      [--model maia3-5m] [--device mps] [--elo-offset 0] [--start-ply 20] [--batch 512]
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import sys
+import time
+from collections import deque
+
+import chess
+import chess.pgn
+import numpy as np
+import polars as pl
+import torch
+from maia3.dataset import get_historical_tokens, get_legal_moves_mask, tokenize_board
+from maia3.uci import Maia3UCIEngine
+from maia3.uci import parse_args as maia_args
+from maia3.utils import mirror_move, seed_everything
+
+
+def load(model: str, device: str) -> Maia3UCIEngine:
+    cfg = maia_args(["--model", model, "--device", device, "--no-use-amp"])
+    seed_everything(cfg.seed)
+    eng = Maia3UCIEngine(cfg)
+    eng.ensure_model_loaded()
+    return eng
+
+
+def game_items(movetext: str, start_ply: int, history: int):
+    """Yield (ply, board, history deque copy, next move or None) for positions after ply >= start_ply."""
+    game = chess.pgn.read_game(io.StringIO(movetext))
+    if game is None or game.errors:
+        return
+    board = game.board()
+    moves = list(game.mainline_moves())
+    hist: deque = deque([tokenize_board(board)], maxlen=history)
+    for ply in range(len(moves) + 1):
+        if ply >= start_ply:
+            nxt = moves[ply] if ply < len(moves) else None
+            yield ply, board.copy(stack=False), deque(hist, maxlen=history), nxt
+        if ply < len(moves):
+            board.push(moves[ply])
+            hist.append(tokenize_board(board))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("inp")
+    ap.add_argument("out")
+    ap.add_argument("--model", default="maia3-5m")
+    ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
+    ap.add_argument("--elo-offset", type=int, default=0)
+    ap.add_argument("--start-ply", type=int, default=20)
+    ap.add_argument("--batch", type=int, default=512)
+    ap.add_argument("--limit", type=int, default=0, help="only the first N games (timing runs)")
+    a = ap.parse_args()
+
+    eng = load(a.model, a.device)
+    cfg, model, moves_dict = eng.cfg, eng.model, eng.all_moves_dict
+    games = pl.read_parquet(a.inp)
+    if a.limit:
+        games = games.head(a.limit)
+
+    out: dict[str, list] = {
+        k: []
+        for k in (
+            "game_id",
+            "ply",
+            "p_white",
+            "p_draw",
+            "p_black",
+            "p_played",
+            "rank_played",
+            "legal",
+            "p_top",
+            "entropy",
+        )
+    }
+    buf: list[tuple] = []
+
+    @torch.no_grad()
+    def flush() -> None:
+        if not buf:
+            return
+        tokens = torch.stack([b[3] for b in buf]).to(cfg.device)
+        self_elo = torch.tensor([b[4] for b in buf], dtype=torch.long, device=cfg.device)
+        oppo_elo = torch.tensor([b[5] for b in buf], dtype=torch.long, device=cfg.device)
+        logits_move, logits_value, _ = model(tokens, self_elo, oppo_elo)
+        masks = torch.stack([b[6] for b in buf]).to(cfg.device)
+        probs = torch.softmax(logits_move.float().masked_fill(~masks, float("-inf")), dim=-1)
+        value = (
+            torch.softmax(logits_value.float(), dim=-1).cpu().numpy()
+        )  # [loss, draw, win], mover
+        probs = probs.cpu().numpy()
+        for (gid, ply, white_to_move, _t, _s, _o, mask, idx), v, p in zip(buf, value, probs):
+            loss, draw, win = (float(x) for x in v)
+            out["game_id"].append(gid)
+            out["ply"].append(ply)
+            out["p_white"].append(win if white_to_move else loss)
+            out["p_draw"].append(draw)
+            out["p_black"].append(loss if white_to_move else win)
+            out["legal"].append(int(mask.sum()))
+            live = p[p > 0]
+            out["p_top"].append(float(live.max()))
+            out["entropy"].append(float(-(live * np.log(live)).sum()))
+            if idx is None:
+                out["p_played"].append(None)
+                out["rank_played"].append(None)
+            else:
+                out["p_played"].append(float(p[idx]))
+                out["rank_played"].append(int((p > p[idx]).sum()) + 1)
+        buf.clear()
+
+    t0, n = time.time(), 0
+    for g, row in enumerate(games.iter_rows(named=True), start=1):
+        we, be = int(row["white_elo"]) + a.elo_offset, int(row["black_elo"]) + a.elo_offset
+        for ply, board, hist, nxt in game_items(row["movetext"], a.start_ply, cfg.history):
+            if board.is_game_over():
+                continue  # checkmate / stalemate: no move to predict, result is known
+            white = board.turn == chess.WHITE
+            idx = None
+            if nxt is not None:
+                uci = nxt.uci() if white else mirror_move(nxt.uci())
+                idx = moves_dict.get(uci)
+            tokens = get_historical_tokens(hist, cfg, 0.0, 0.0, 0.0, 0.0)
+            mask = get_legal_moves_mask(board, moves_dict)
+            buf.append(
+                (
+                    row["game_id"],
+                    ply,
+                    white,
+                    tokens,
+                    we if white else be,
+                    be if white else we,
+                    mask,
+                    idx,
+                )
+            )
+            n += 1
+            if len(buf) >= a.batch:
+                flush()
+        if g % 200 == 0:
+            print(
+                f"  {g}/{games.height} games, {n:,} positions, {time.time() - t0:.0f}s",
+                file=sys.stderr,
+            )
+    flush()
+    pl.DataFrame(out).with_columns(pl.col("game_id").cast(pl.UInt32)).write_parquet(a.out)
+    print(f"{n:,} positions in {time.time() - t0:.0f}s -> {a.out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    np.seterr(all="ignore")
+    main()
