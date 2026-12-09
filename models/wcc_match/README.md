@@ -56,12 +56,15 @@ as the clock model, via `maia3_eval/` (AGPL, own environment).
 - Its draw probability, added to the clock model's draw band, gives +25.8 ×10⁻³ log loss on 2026; its edge adds
   nothing beyond the Stockfish eval. It is not yet in the live pricer.
 - Not yet ruled out: material or piece structure explaining the draw signal; rating offsets (Maia uses Lichess
-  blitz ratings, we pass FIDE); the larger models; fine-tuning on classical games.
+  blitz ratings, we pass FIDE); the larger models; longer fine-tuning.
 - Value head fine-tuned on classical games (report 16b, `maia3_eval/finetune.py --stage value`): its draw rate
   is now right (53.8% predicted vs 54.1% actual on 2026; released weights 18%), but as an extra input it gives
   +24.1, no better than the released weights' +25.8. The head only rescales features the combined model was
   already rescaling; new information needs the full fine-tune.
-- **Difference from the published result:** top-1 move match here is 50.5% (elite classical, FIDE 2500–2800);
+- Full fine-tune on classical games (report 16c, `--stage full --epochs 2`): top-1 move match on 2026 rises from
+  50.5% to 53.0%, and as an extra input it gives +28.3, a paired +2.6 ×10⁻³ (95% +0.9 to +4.3) over the released
+  weights. Real but small: most of Maia-3's signal was already there. Use these weights if Maia goes live.
+- **Difference from the published result:** top-1 move match here is 50.5% with the released weights (53.0% fine-tuned) (elite classical, FIDE 2500–2800);
   the paper reports about 55% for Maia-3 5M on its Lichess blitz test set. Likely reasons: a different population
   and format (classical games played by grandmasters are further from its training data), a different rating
   scale for the inputs, and our positions starting at move 11, after the opening book.

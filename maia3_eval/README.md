@@ -40,5 +40,22 @@ $M maia3_eval/score_positions.py data/processed/maia3/all_games.parquet \
 uv run python -m features.maia_baseline report data/processed/maia3/maia3-5m-value_off0.parquet
 ```
 
+The full fine-tune (report 16c) ran on a rented GPU: 2 passes at batch 2048, about 10,400 positions/s on an
+RTX PRO 4500 Blackwell, 1 h 55 min and $1.39 in all. On a 16 GB Mac use the memmap default instead of
+`--in-memory`; it runs at about 450 positions/s.
+
+```bash
+$M maia3_eval/finetune.py --stage full --epochs 2 --batch 2048 --in-memory --eval-every 3000 \
+    --out maia3-5m-full                         # on the GPU box, then copy ckpt/maia3-5m-full.pt back
+$M maia3_eval/score_positions.py data/processed/maia3/all_games.parquet \
+    data/processed/maia3/maia3-5m-full_off0.parquet --checkpoint data/processed/maia3/ckpt/maia3-5m-full.pt
+D=data/processed/maia3
+uv run python -m features.maia_baseline compare $D/maia3-5m_off0.parquet $D/maia3-5m-value_off0.parquet \
+    $D/maia3-5m-full_off0.parquet
+```
+
+The fine-tuned weights are a derivative of Maia-3 and are therefore AGPL-3.0 as well. They are not in this
+repository (`data/` is gitignored).
+
 The released model's policy is only meaningful over legal moves: unmasked, 78% of its top choices on these
 games are illegal, because it was trained with a legal-move mask.
