@@ -49,6 +49,9 @@ BACKTEST = {
 }
 
 
+MATCH_START = date(2026, 11, 24)  # game 1; after this the market prices the live score
+
+
 def to_game(row: dict[str, float]) -> Game:
     """White's view -> Game(win, draw, loss)."""
     w, d = row["p_white"], row["p_draw"]
@@ -309,7 +312,14 @@ def main() -> None:
     )
     print(backtest(model))
 
-    print(f"\n## 8. Polymarket ({datetime.now(UTC):%Y-%m-%d %H:%M} UTC)\n")
+    now = datetime.now(UTC)
+    print(f"\n## 8. Polymarket ({now:%Y-%m-%d %H:%M} UTC)\n")
+    if now.date() >= MATCH_START:
+        print(
+            "**Not a like-for-like comparison.** The model column is the pre-match probability (0–0); "
+            "the market has priced in the games played so far. For in-match edges use "
+            "`python -m models.wcc_match.live price`, which conditions on the score.\n"
+        )
     try:
         mk = market()
         rows = []

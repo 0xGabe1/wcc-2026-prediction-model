@@ -86,6 +86,8 @@ Shifts the classical draw band (k0) only; the strength edge is unchanged. World 
 
 ## 8. Polymarket (2026-12-03 10:33 UTC)
 
+**Not a like-for-like comparison.** The model column is the pre-match probability (0–0); the market has priced in the games played so far. For in-match edges use `python -m models.wcc_match.live price`, which conditions on the score.
+
 | player   | model | market_mid | bid   | ask   | edge_vs_ask | volume_usd |
 |----------|-------|------------|-------|-------|-------------|------------|
 | Gukesh   | 0.191 | 0.053      | 0.052 | 0.055 | 0.136       | 341201     |
