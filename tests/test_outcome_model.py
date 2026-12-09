@@ -27,7 +27,9 @@ def test_probabilities_sum_to_one_and_respond_to_diff() -> None:
 
 
 def test_scores() -> None:
-    df = pl.DataFrame({"score": [1.0, 0.5], "p_white": [1.0, 0.25], "p_draw": [0.0, 0.5], "p_black": [0.0, 0.25]})
+    df = pl.DataFrame(
+        {"score": [1.0, 0.5], "p_white": [1.0, 0.25], "p_draw": [0.0, 0.5], "p_black": [0.0, 0.25]}
+    )
     assert log_loss(df) == pytest.approx(-math.log(0.5) / 2)
     assert brier(df) == pytest.approx((0.0 + (0.25**2 + 0.5**2 + 0.25**2)) / 2)
 
@@ -57,19 +59,25 @@ def test_fit_recovers_edge_and_draw_feature_coefficients() -> None:
     true = [0.1, 0.6, math.log(0.6), 0.0, 0.3, -0.4]  # base + one edge + one draw coefficient
     rng = random.Random(11)
     n = 20_000
-    df = pl.DataFrame({
-        "diff": [rng.uniform(-200, 200) for _ in range(n)],
-        "avg": [2700.0] * n,
-        "form": [rng.gauss(0, 1) for _ in range(n)],
-        "drawish": [rng.gauss(0, 1) for _ in range(n)],
-    })
+    df = pl.DataFrame(
+        {
+            "diff": [rng.uniform(-200, 200) for _ in range(n)],
+            "avg": [2700.0] * n,
+            "form": [rng.gauss(0, 1) for _ in range(n)],
+            "drawish": [rng.gauss(0, 1) for _ in range(n)],
+        }
+    )
     probs = df.select(ordered_logit(true, "diff", "avg", ["form"], ["drawish"]))
     scores = []
     for pw, pd in zip(probs["p_white"], probs["p_draw"], strict=True):
         u = rng.random()
         scores.append(1.0 if u < pw else 0.5 if u < pw + pd else 0.0)
-    fitted = fit_ordered_logit(df.with_columns(score=pl.Series(scores)), "diff", "avg", ["form"], ["drawish"])
-    assert fitted[:3] == pytest.approx(true[:3], abs=0.08)  # k1 is unidentified here (avg is constant)
+    fitted = fit_ordered_logit(
+        df.with_columns(score=pl.Series(scores)), "diff", "avg", ["form"], ["drawish"]
+    )
+    assert fitted[:3] == pytest.approx(
+        true[:3], abs=0.08
+    )  # k1 is unidentified here (avg is constant)
     assert fitted[4] == pytest.approx(0.3, abs=0.06)
     assert fitted[5] == pytest.approx(-0.4, abs=0.06)
 
@@ -77,12 +85,14 @@ def test_fit_recovers_edge_and_draw_feature_coefficients() -> None:
 def test_weighted_fit_equals_fit_on_duplicated_rows() -> None:
     rng = random.Random(5)
     n = 3_000
-    df = pl.DataFrame({
-        "diff": [rng.uniform(-300, 300) for _ in range(n)],
-        "avg": [rng.uniform(2500, 2800) for _ in range(n)],
-        "score": [rng.choice([1.0, 0.5, 0.5, 0.0]) for _ in range(n)],
-        "w": [float(rng.choice([1, 2, 3])) for _ in range(n)],
-    })
+    df = pl.DataFrame(
+        {
+            "diff": [rng.uniform(-300, 300) for _ in range(n)],
+            "avg": [rng.uniform(2500, 2800) for _ in range(n)],
+            "score": [rng.choice([1.0, 0.5, 0.5, 0.0]) for _ in range(n)],
+            "w": [float(rng.choice([1, 2, 3])) for _ in range(n)],
+        }
+    )
     weighted = fit_ordered_logit(df, "diff", "avg", weight="w")
     repeated = df.select(pl.all().repeat_by(pl.col("w").cast(pl.UInt32))).explode(pl.all())
     assert weighted == pytest.approx(fit_ordered_logit(repeated, "diff", "avg"), abs=2e-3)

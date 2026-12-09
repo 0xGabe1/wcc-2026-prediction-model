@@ -45,8 +45,9 @@ def with_format(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 def with_event_key(lf: pl.LazyFrame) -> pl.LazyFrame:
     return lf.with_columns(
-        pl.concat_str(pl.col("Event"), pl.col("Site"), pl.col("year").cast(pl.Utf8), separator=" | ")
-        .alias("event_key")
+        pl.concat_str(
+            pl.col("Event"), pl.col("Site"), pl.col("year").cast(pl.Utf8), separator=" | "
+        ).alias("event_key")
     )
 
 
@@ -60,17 +61,27 @@ def player_day_load(lf: pl.LazyFrame) -> pl.LazyFrame:
     black = pl.coalesce("BlackFideId", "Black").alias("black_key")
     lf = lf.with_columns(white, black)
     per_day = (
-        pl.concat([
-            lf.select(pl.col("white_key").alias("player"), "date"),
-            lf.select(pl.col("black_key").alias("player"), "date"),
-        ])
+        pl.concat(
+            [
+                lf.select(pl.col("white_key").alias("player"), "date"),
+                lf.select(pl.col("black_key").alias("player"), "date"),
+            ]
+        )
         .filter(pl.col("date").is_not_null())
         .group_by("player", "date")
         .len("n")
     )
     return (
-        lf.join(per_day.rename({"player": "white_key", "n": "white_n"}), on=["white_key", "date"], how="left")
-        .join(per_day.rename({"player": "black_key", "n": "black_n"}), on=["black_key", "date"], how="left")
+        lf.join(
+            per_day.rename({"player": "white_key", "n": "white_n"}),
+            on=["white_key", "date"],
+            how="left",
+        )
+        .join(
+            per_day.rename({"player": "black_key", "n": "black_n"}),
+            on=["black_key", "date"],
+            how="left",
+        )
         .with_columns(pl.max_horizontal("white_n", "black_n").alias("games_per_day"))
         .drop("white_n", "black_n")
     )
@@ -78,10 +89,14 @@ def player_day_load(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 def load_bucket(col: str) -> pl.Expr:
     return (
-        pl.when(pl.col(col) <= 1.0).then(pl.lit("1"))
-        .when(pl.col(col) <= 2.0).then(pl.lit("2"))
-        .when(pl.col(col) <= 5.0).then(pl.lit("3-5"))
-        .when(pl.col(col) <= 10.0).then(pl.lit("6-10"))
+        pl.when(pl.col(col) <= 1.0)
+        .then(pl.lit("1"))
+        .when(pl.col(col) <= 2.0)
+        .then(pl.lit("2"))
+        .when(pl.col(col) <= 5.0)
+        .then(pl.lit("3-5"))
+        .when(pl.col(col) <= 10.0)
+        .then(pl.lit("6-10"))
         .otherwise(pl.lit("11+"))
         .alias(f"{col}_bucket")
     )
@@ -97,8 +112,14 @@ def signal_coverage(lf: pl.LazyFrame) -> pl.DataFrame:
         .agg(
             pl.len().alias("games"),
             pl.col("TimeControl").is_not_null().mean().round(3).alias("has_tc"),
-            (pl.col("WhiteFideId").is_not_null() & pl.col("BlackFideId").is_not_null()).mean().round(3).alias("both_fide_ids"),
-            (pl.col("WhiteElo").is_not_null() & pl.col("BlackElo").is_not_null()).mean().round(3).alias("both_elos"),
+            (pl.col("WhiteFideId").is_not_null() & pl.col("BlackFideId").is_not_null())
+            .mean()
+            .round(3)
+            .alias("both_fide_ids"),
+            (pl.col("WhiteElo").is_not_null() & pl.col("BlackElo").is_not_null())
+            .mean()
+            .round(3)
+            .alias("both_elos"),
             pl.col("date").is_not_null().mean().round(3).alias("full_date"),
             pl.col("Round").is_not_null().mean().round(3).alias("has_round"),
         )
@@ -183,16 +204,24 @@ def finalists(lf: pl.LazyFrame) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFram
     by_id = pl.col("WhiteFideId").is_in(ids) | pl.col("BlackFideId").is_in(ids)
     by_name = pl.col("White").str.contains(names) | pl.col("Black").str.contains(names)
     games = lf.filter(by_id | by_name).with_columns(
-        pl.when(pl.col("WhiteFideId").eq(GUKESH) | pl.col("BlackFideId").eq(GUKESH)
-                | pl.col("White").str.contains("(?i)gukesh") | pl.col("Black").str.contains("(?i)gukesh"))
-        .then(pl.lit("Gukesh")).otherwise(pl.lit("Sindarov")).alias("finalist"),
+        pl.when(
+            pl.col("WhiteFideId").eq(GUKESH)
+            | pl.col("BlackFideId").eq(GUKESH)
+            | pl.col("White").str.contains("(?i)gukesh")
+            | pl.col("Black").str.contains("(?i)gukesh")
+        )
+        .then(pl.lit("Gukesh"))
+        .otherwise(pl.lit("Sindarov"))
+        .alias("finalist"),
         by_id.alias("matched_by_id"),
     )
     spellings = (
-        pl.concat([
-            games.select(pl.col("White").alias("name"), pl.col("WhiteFideId").alias("fide_id")),
-            games.select(pl.col("Black").alias("name"), pl.col("BlackFideId").alias("fide_id")),
-        ])
+        pl.concat(
+            [
+                games.select(pl.col("White").alias("name"), pl.col("WhiteFideId").alias("fide_id")),
+                games.select(pl.col("Black").alias("name"), pl.col("BlackFideId").alias("fide_id")),
+            ]
+        )
         .filter(pl.col("name").str.contains(names))
         .group_by("name", "fide_id")
         .len()
@@ -213,10 +242,10 @@ def finalists(lf: pl.LazyFrame) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFram
         .collect()
     )
     h2h = (
-        games.filter(
-            pl.col("White").str.contains(names) & pl.col("Black").str.contains(names)
+        games.filter(pl.col("White").str.contains(names) & pl.col("Black").str.contains(names))
+        .select(
+            "date", "Event", "White", "Black", "Result", "TimeControl", "tc_format", "games_per_day"
         )
-        .select("date", "Event", "White", "Black", "Result", "TimeControl", "tc_format", "games_per_day")
         .sort("date")
         .collect()
     )
@@ -245,7 +274,9 @@ def elite_unknown_events(lf: pl.LazyFrame) -> pl.DataFrame:
     """Largest elite events with no TimeControl: the ones rules 2-4 (or hand labels) must cover."""
     return (
         lf.filter(
-            (pl.col("year") >= FROM_YEAR) & (pl.col("avg_elo") >= ELITE_ELO) & (pl.col("tc_format") == "unknown")
+            (pl.col("year") >= FROM_YEAR)
+            & (pl.col("avg_elo") >= ELITE_ELO)
+            & (pl.col("tc_format") == "unknown")
         )
         .group_by("event_key")
         .agg(
@@ -279,10 +310,14 @@ def with_date_check(lf: pl.LazyFrame) -> pl.LazyFrame:
         lf.join(rounds_per_date, on=["event_key", "date"], how="left")
         .with_columns((pl.col("rounds_on_date") >= 3).alias("multi_round_date"))
         .with_columns(
-            pl.when(pl.col("date").is_null()).then(pl.lit("no date"))
-            .when(~pl.col("multi_round_date")).then(pl.lit("ok (≤2 rounds/date)"))
-            .when(pl.col("tc_format").is_in(["rapid", "blitz"]) | fast_keyword).then(pl.lit("3+ rounds, fast event"))
-            .when(pl.col("tc_format") == "classical").then(pl.lit("3+ rounds, classical → dates wrong"))
+            pl.when(pl.col("date").is_null())
+            .then(pl.lit("no date"))
+            .when(~pl.col("multi_round_date"))
+            .then(pl.lit("ok (≤2 rounds/date)"))
+            .when(pl.col("tc_format").is_in(["rapid", "blitz"]) | fast_keyword)
+            .then(pl.lit("3+ rounds, fast event"))
+            .when(pl.col("tc_format") == "classical")
+            .then(pl.lit("3+ rounds, classical → dates wrong"))
             .otherwise(pl.lit("3+ rounds, format unknown"))
             .alias("evidence")
         )
@@ -329,7 +364,9 @@ def date_quality(lf: pl.LazyFrame) -> dict[str, pl.DataFrame]:
         )
         .with_columns(
             (pl.col("classical_dates_wrong") / pl.col("games") * 100).round(2).alias("pct_wrong"),
-            (pl.col("unknown_multi_round") / pl.col("games") * 100).round(2).alias("pct_unknown_multi"),
+            (pl.col("unknown_multi_round") / pl.col("games") * 100)
+            .round(2)
+            .alias("pct_unknown_multi"),
         )
         .sort("classical_dates_wrong", descending=True)
         .collect()
@@ -340,7 +377,9 @@ def date_quality(lf: pl.LazyFrame) -> dict[str, pl.DataFrame]:
         f"Elite (avg Elo ≥ {ELITE_ELO}), {FROM_YEAR}+": _evidence_summary(elite),
         f"By source, {FROM_YEAR}+": by_source,
         "Largest elite events with confirmed wrong dates": _top_events(elite.filter(wrong)),
-        "Largest elite events with 3+ rounds/date and unknown format": _top_events(elite.filter(unknown)),
+        "Largest elite events with 3+ rounds/date and unknown format": _top_events(
+            elite.filter(unknown)
+        ),
     }
 
 

@@ -38,7 +38,11 @@ from pipeline.price_history import OUT
 MOVE, WINDOW, GAP = 0.02, 24 * 60, 24 * 60  # event size, window and minimum spacing (minutes)
 FREQS = [15, 60, 240, 1440]  # minutes
 LAGS = 3
-GAP_OPEN, GAP_CLOSE, LOOKBACK = 0.02, 0.01, 6 * 60  # cents; minutes before opening used to find the initiator
+GAP_OPEN, GAP_CLOSE, LOOKBACK = (
+    0.02,
+    0.01,
+    6 * 60,
+)  # cents; minutes before opening used to find the initiator
 
 
 def latest(folder: Path = OUT) -> Path:
@@ -56,7 +60,10 @@ def kalshi_mid(candles: list[dict]) -> pl.DataFrame:
     """minute, mid from 1-minute candles (closing bid/ask); one-sided or empty books dropped."""
     rows = []
     for c in candles:
-        bid, ask = c.get("yes_bid", {}).get("close_dollars"), c.get("yes_ask", {}).get("close_dollars")
+        bid, ask = (
+            c.get("yes_bid", {}).get("close_dollars"),
+            c.get("yes_ask", {}).get("close_dollars"),
+        )
         if bid is None or ask is None:
             continue
         b, a = float(bid), float(ask)
@@ -64,27 +71,42 @@ def kalshi_mid(candles: list[dict]) -> pl.DataFrame:
             continue
         rows.append({"minute": c["end_period_ts"] // 60 * 60, "mid": (a + b) / 2})
     # chunk boundaries repeat a candle: keep one per minute
-    return pl.DataFrame(rows, schema={"minute": pl.Int64, "mid": pl.Float64}).unique("minute", keep="last")
+    return pl.DataFrame(rows, schema={"minute": pl.Int64, "mid": pl.Float64}).unique(
+        "minute", keep="last"
+    )
 
 
 def poly_price(history: list[dict]) -> pl.DataFrame:
-    return pl.DataFrame(history).select(
-        (pl.col("t") // 60 * 60).cast(pl.Int64).alias("minute"), pl.col("p").cast(pl.Float64).alias("mid")
-    ).unique("minute", keep="last")
+    return (
+        pl.DataFrame(history)
+        .select(
+            (pl.col("t") // 60 * 60).cast(pl.Int64).alias("minute"),
+            pl.col("p").cast(pl.Float64).alias("mid"),
+        )
+        .unique("minute", keep="last")
+    )
 
 
 def gukesh_implied(gukesh: pl.DataFrame, sindarov: pl.DataFrame, grid: pl.DataFrame) -> pl.Series:
     """Average of Gukesh mid and 1 - Sindarov mid, each carried forward on the grid."""
-    g = grid.join(gukesh, on="minute", how="left", maintain_order="left").select(pl.col("mid").forward_fill())
-    s = grid.join(sindarov, on="minute", how="left", maintain_order="left").select((1 - pl.col("mid")).forward_fill())
+    g = grid.join(gukesh, on="minute", how="left", maintain_order="left").select(
+        pl.col("mid").forward_fill()
+    )
+    s = grid.join(sindarov, on="minute", how="left", maintain_order="left").select(
+        (1 - pl.col("mid")).forward_fill()
+    )
     return pl.concat([g, s], how="horizontal").select(pl.mean_horizontal(pl.all())).to_series()
 
 
 def aligned(folder: Path) -> pl.DataFrame:
     k = {w: kalshi_mid(read(folder, f"kalshi_1m_{w}")) for w in ("gukesh", "sindarov")}
     p = {w: poly_price(read(folder, f"poly_1m_{w}")) for w in ("gukesh", "sindarov")}
-    start = max(min(df["minute"].min() for df in k.values()), min(df["minute"].min() for df in p.values()))
-    end = min(max(df["minute"].max() for df in k.values()), max(df["minute"].max() for df in p.values()))
+    start = max(
+        min(df["minute"].min() for df in k.values()), min(df["minute"].min() for df in p.values())
+    )
+    end = min(
+        max(df["minute"].max() for df in k.values()), max(df["minute"].max() for df in p.values())
+    )
     grid = pl.DataFrame({"minute": np.arange(start, end + 60, 60, dtype=np.int64)})
     return grid.with_columns(
         gukesh_implied(k["gukesh"], k["sindarov"], grid).alias("kalshi"),
@@ -111,13 +133,17 @@ def ecm(df: pl.DataFrame, every: int, lags: int = LAGS) -> dict[str, float]:
     dk, dp, gap = np.diff(k), np.diff(p), (p - k)[:-1]
     n = len(dk)
     rows = range(lags, n)
-    x = np.column_stack([np.ones(len(rows)), gap[lags:]]
-                        + [dp[lags - j: n - j] for j in range(1, lags + 1)]
-                        + [dk[lags - j: n - j] for j in range(1, lags + 1)])
+    x = np.column_stack(
+        [np.ones(len(rows)), gap[lags:]]
+        + [dp[lags - j : n - j] for j in range(1, lags + 1)]
+        + [dk[lags - j : n - j] for j in range(1, lags + 1)]
+    )
     bp, sp, ep = ols(dp[lags:], x)
     bk, sk, ek = ols(dk[lags:], x)
     a_p, a_k = bp[1], bk[1]  # expected: a_p < 0 (Polymarket closes the gap), a_k > 0 (Kalshi does)
-    share_k = abs(a_p) / (abs(a_p) + abs(a_k))  # Gonzalo-Granger: the venue that doesn't adjust leads
+    share_k = abs(a_p) / (
+        abs(a_p) + abs(a_k)
+    )  # Gonzalo-Granger: the venue that doesn't adjust leads
     psi = np.array([a_k, -a_p]) / (a_k - a_p)  # common-factor weights on (p, k)
     omega = np.cov(np.vstack([ep, ek]))
     bounds = []
@@ -128,9 +154,15 @@ def ecm(df: pl.DataFrame, every: int, lags: int = LAGS) -> dict[str, float]:
         share = contrib / contrib.sum()
         bounds.append(share[order.index(1)])  # Kalshi's share
     return {
-        "every_min": every, "obs": len(rows), "alpha_poly": a_p, "t_alpha_poly": a_p / sp[1],
-        "alpha_kalshi": a_k, "t_alpha_kalshi": a_k / sk[1], "kalshi_component_share": share_k,
-        "kalshi_info_share_low": min(bounds), "kalshi_info_share_high": max(bounds),
+        "every_min": every,
+        "obs": len(rows),
+        "alpha_poly": a_p,
+        "t_alpha_poly": a_p / sp[1],
+        "alpha_kalshi": a_k,
+        "t_alpha_kalshi": a_k / sk[1],
+        "kalshi_component_share": share_k,
+        "kalshi_info_share_low": min(bounds),
+        "kalshi_info_share_high": max(bounds),
     }
 
 
@@ -156,7 +188,9 @@ def first_cross(x: np.ndarray, start: float, direction: float, size: float) -> i
     return int(hit[0]) if hit.size else None
 
 
-def events(df: pl.DataFrame, move: float = MOVE, window: int = WINDOW, gap: int = GAP) -> pl.DataFrame:
+def events(
+    df: pl.DataFrame, move: float = MOVE, window: int = WINDOW, gap: int = GAP
+) -> pl.DataFrame:
     """Common moves: both venues move >= move in the same direction within `window` minutes."""
     k, p = df["kalshi"].to_numpy(), df["poly"].to_numpy()
     times = df["time"].to_list()
@@ -166,21 +200,28 @@ def events(df: pl.DataFrame, move: float = MOVE, window: int = WINDOW, gap: int 
         if abs(dk) >= move and abs(dp) >= move and np.sign(dk) == np.sign(dp):
             direction = float(np.sign(dk))
             half = min(abs(dk), abs(dp)) / 2
-            tk = first_cross(k[t: t + window + 1], k[t], direction, half)
-            tp = first_cross(p[t: t + window + 1], p[t], direction, half)
-            rows.append({
-                "start": times[t], "direction": "Gukesh up" if direction > 0 else "Gukesh down",
-                "kalshi_move": round(float(dk), 3), "poly_move": round(float(dp), 3),
-                "kalshi_min": tk, "poly_min": tp, "kalshi_lead_min": None if tk is None or tp is None else tp - tk,
-            })
+            tk = first_cross(k[t : t + window + 1], k[t], direction, half)
+            tp = first_cross(p[t : t + window + 1], p[t], direction, half)
+            rows.append(
+                {
+                    "start": times[t],
+                    "direction": "Gukesh up" if direction > 0 else "Gukesh down",
+                    "kalshi_move": round(float(dk), 3),
+                    "poly_move": round(float(dp), 3),
+                    "kalshi_min": tk,
+                    "poly_min": tp,
+                    "kalshi_lead_min": None if tk is None or tp is None else tp - tk,
+                }
+            )
             t += gap
         else:
             t += 1
     return pl.DataFrame(rows)
 
 
-def gap_episodes(df: pl.DataFrame, open_: float = GAP_OPEN, close: float = GAP_CLOSE,
-                 lookback: int = LOOKBACK) -> pl.DataFrame:
+def gap_episodes(
+    df: pl.DataFrame, open_: float = GAP_OPEN, close: float = GAP_CLOSE, lookback: int = LOOKBACK
+) -> pl.DataFrame:
     """Episodes where |poly - kalshi| >= open_; initiator = venue that moved more in the lookback before opening,
     closer = venue that moved more (toward the other) between opening and the gap falling back below close."""
     k, p = df["kalshi"].to_numpy(), df["poly"].to_numpy()
@@ -196,16 +237,26 @@ def gap_episodes(df: pl.DataFrame, open_: float = GAP_OPEN, close: float = GAP_C
                 end += 1
             closed = end < len(gap)
             sign = np.sign(gap[t])  # poly above kalshi: poly falling or kalshi rising closes it
-            k_close, p_close = (k[end - 1 if not closed else end] - k[t]) * sign, -(p[end - 1 if not closed else end] - p[t]) * sign
-            rows.append({
-                "opened": times[t], "gap": round(float(gap[t]), 3), "initiator": init,
-                "closer": ("kalshi" if k_close > p_close else "poly") if closed else None,
-                # only meaningful when both venues moved toward each other
-                "kalshi_share_of_close": (round(float(k_close / (k_close + p_close)), 2)
-                                          if closed and k_close >= 0 and p_close >= 0 and k_close + p_close > 0
-                                          else None),
-                "hours_open": round((end - t) / 60, 1), "closed": closed,
-            })
+            k_close, p_close = (
+                (k[end - 1 if not closed else end] - k[t]) * sign,
+                -(p[end - 1 if not closed else end] - p[t]) * sign,
+            )
+            rows.append(
+                {
+                    "opened": times[t],
+                    "gap": round(float(gap[t]), 3),
+                    "initiator": init,
+                    "closer": ("kalshi" if k_close > p_close else "poly") if closed else None,
+                    # only meaningful when both venues moved toward each other
+                    "kalshi_share_of_close": (
+                        round(float(k_close / (k_close + p_close)), 2)
+                        if closed and k_close >= 0 and p_close >= 0 and k_close + p_close > 0
+                        else None
+                    ),
+                    "hours_open": round((end - t) / 60, 1),
+                    "closed": closed,
+                }
+            )
             t = end + 1
         else:
             t += 1
@@ -223,7 +274,9 @@ def lone_moves(df: pl.DataFrame, move: float = MOVE, window: int = 120) -> dict[
         if abs(dk) >= move and abs(dp) < move / 4 and abs(dp2) < move / 4 and abs(dk2) >= move / 2:
             out["kalshi_only"] += 1
             t += GAP
-        elif abs(dp) >= move and abs(dk) < move / 4 and abs(dk2) < move / 4 and abs(dp2) >= move / 2:
+        elif (
+            abs(dp) >= move and abs(dk) < move / 4 and abs(dk2) < move / 4 and abs(dp2) >= move / 2
+        ):
             out["poly_only"] += 1
             t += GAP
         else:
@@ -239,88 +292,154 @@ def activity(folder: Path) -> pl.DataFrame:
     rows = []
     for who in ("gukesh", "sindarov"):
         for t in read(folder, f"kalshi_trades_{who}"):
-            rows.append({"time": datetime.fromisoformat(t["created_time"]),
-                         "contracts": float(t["count_fp"]), "price": float(t["yes_price_dollars"])})
-    return pl.DataFrame(rows).with_columns(pl.col("time").dt.strftime("%Y-%m").alias("month")).group_by("month").agg(
-        pl.len().alias("kalshi_trades"), (pl.col("contracts") * pl.col("price")).sum().round(0).alias("kalshi_usd"),
-    ).sort("month")
+            rows.append(
+                {
+                    "time": datetime.fromisoformat(t["created_time"]),
+                    "contracts": float(t["count_fp"]),
+                    "price": float(t["yes_price_dollars"]),
+                }
+            )
+    return (
+        pl.DataFrame(rows)
+        .with_columns(pl.col("time").dt.strftime("%Y-%m").alias("month"))
+        .group_by("month")
+        .agg(
+            pl.len().alias("kalshi_trades"),
+            (pl.col("contracts") * pl.col("price")).sum().round(0).alias("kalshi_usd"),
+        )
+        .sort("month")
+    )
 
 
 def main() -> None:
     configure_tables()
     folder = latest()
     df = aligned(folder)
-    gap = (df["poly"] - df["kalshi"])
+    gap = df["poly"] - df["kalshi"]
     print("# Price discovery: Kalshi vs Polymarket\n")
-    print(f"Snapshot {folder.name}. {df.height:,} aligned minutes, {df['time'].min():%Y-%m-%d} to "
-          f"{df['time'].max():%Y-%m-%d %H:%M} UTC. Gukesh's implied probability on each venue "
-          "(Gukesh contract and 1 − Sindarov contract averaged). Kalshi = bid/ask mid; Polymarket = its displayed "
-          "price history (mid unless the spread is wide).\n")
+    print(
+        f"Snapshot {folder.name}. {df.height:,} aligned minutes, {df['time'].min():%Y-%m-%d} to "
+        f"{df['time'].max():%Y-%m-%d %H:%M} UTC. Gukesh's implied probability on each venue "
+        "(Gukesh contract and 1 − Sindarov contract averaged). Kalshi = bid/ask mid; Polymarket = its displayed "
+        "price history (mid unless the spread is wide).\n"
+    )
 
     print("## 0. How close are the venues?\n")
-    print(pl.DataFrame([{
-        "mean_gap_poly_minus_kalshi": round(float(gap.mean()), 4), "mean_abs_gap": round(float(gap.abs().mean()), 4),
-        "share_minutes_gap_ge_1c": round(float((gap.abs() >= 0.01 - 1e-9).mean()), 3),
-        "share_minutes_gap_ge_2c": round(float((gap.abs() >= 0.02 - 1e-9).mean()), 3),
-        "share_minutes_gap_ge_3c": round(float((gap.abs() >= 0.03 - 1e-9).mean()), 3),
-    }]))
+    print(
+        pl.DataFrame(
+            [
+                {
+                    "mean_gap_poly_minus_kalshi": round(float(gap.mean()), 4),
+                    "mean_abs_gap": round(float(gap.abs().mean()), 4),
+                    "share_minutes_gap_ge_1c": round(float((gap.abs() >= 0.01 - 1e-9).mean()), 3),
+                    "share_minutes_gap_ge_2c": round(float((gap.abs() >= 0.02 - 1e-9).mean()), 3),
+                    "share_minutes_gap_ge_3c": round(float((gap.abs() >= 0.03 - 1e-9).mean()), 3),
+                }
+            ]
+        )
+    )
     print("\nMonthly: end-of-month prices and Kalshi trading.\n")
-    monthly = df.with_columns(pl.col("time").dt.strftime("%Y-%m").alias("month")).group_by("month").agg(
-        pl.col("kalshi").last().round(3), pl.col("poly").last().round(3),
-        (pl.col("poly") - pl.col("kalshi")).abs().mean().round(4).alias("mean_abs_gap"),
-    ).join(activity(folder), on="month", how="left").sort("month")
+    monthly = (
+        df.with_columns(pl.col("time").dt.strftime("%Y-%m").alias("month"))
+        .group_by("month")
+        .agg(
+            pl.col("kalshi").last().round(3),
+            pl.col("poly").last().round(3),
+            (pl.col("poly") - pl.col("kalshi")).abs().mean().round(4).alias("mean_abs_gap"),
+        )
+        .join(activity(folder), on="month", how="left")
+        .sort("month")
+    )
     print(monthly)
 
     print("\n## 1. Who closes the gap? (error-correction model)\n")
-    print("Δprice on the lagged gap (Polymarket − Kalshi) and 3 lags of both venues' changes. alpha_poly < 0 means "
-          "Polymarket moves back toward Kalshi; alpha_kalshi > 0 means Kalshi moves toward Polymarket. Kalshi's "
-          "component share = |alpha_poly| / (|alpha_poly| + |alpha_kalshi|): 1 = Kalshi leads entirely, 0 = "
-          "Polymarket does. Hasbrouck information share is reported as low/high bounds (it depends on ordering).\n")
-    print(pl.DataFrame([ecm(df, f) for f in FREQS]).with_columns(pl.exclude("every_min", "obs").round(3)))
+    print(
+        "Δprice on the lagged gap (Polymarket − Kalshi) and 3 lags of both venues' changes. alpha_poly < 0 means "
+        "Polymarket moves back toward Kalshi; alpha_kalshi > 0 means Kalshi moves toward Polymarket. Kalshi's "
+        "component share = |alpha_poly| / (|alpha_poly| + |alpha_kalshi|): 1 = Kalshi leads entirely, 0 = "
+        "Polymarket does. Hasbrouck information share is reported as low/high bounds (it depends on ordering).\n"
+    )
+    print(
+        pl.DataFrame([ecm(df, f) for f in FREQS]).with_columns(
+            pl.exclude("every_min", "obs").round(3)
+        )
+    )
 
     print("\n## 2. Lead-lag correlations of hourly price changes\n")
-    print("corr(ΔKalshi this hour, ΔPolymarket `lag` hours later). Positive lags carrying more correlation than "
-          "the matching negative lags = Kalshi moves first.\n")
+    print(
+        "corr(ΔKalshi this hour, ΔPolymarket `lag` hours later). Positive lags carrying more correlation than "
+        "the matching negative lags = Kalshi moves first.\n"
+    )
     cc = cross_corr(df, 60, range(-24, 25))
-    wide = cc.filter(pl.col("lag") >= 0).join(
-        cc.filter(pl.col("lag") <= 0).with_columns((-pl.col("lag")).alias("lag")), on="lag", suffix="_reverse"
-    ).rename({"lag": "hours", "corr": "kalshi_then_poly", "corr_reverse": "poly_then_kalshi"})
-    print(wide.filter(pl.col("hours").is_in([0, 1, 2, 3, 4, 6, 8, 12, 18, 24])).with_columns(
-        pl.col("kalshi_then_poly", "poly_then_kalshi").round(3)))
+    wide = (
+        cc.filter(pl.col("lag") >= 0)
+        .join(
+            cc.filter(pl.col("lag") <= 0).with_columns((-pl.col("lag")).alias("lag")),
+            on="lag",
+            suffix="_reverse",
+        )
+        .rename({"lag": "hours", "corr": "kalshi_then_poly", "corr_reverse": "poly_then_kalshi"})
+    )
+    print(
+        wide.filter(pl.col("hours").is_in([0, 1, 2, 3, 4, 6, 8, 12, 18, 24])).with_columns(
+            pl.col("kalshi_then_poly", "poly_then_kalshi").round(3)
+        )
+    )
     lead_k = wide.filter(pl.col("hours").is_between(1, 24))["kalshi_then_poly"].sum()
     lead_p = wide.filter(pl.col("hours").is_between(1, 24))["poly_then_kalshi"].sum()
-    print(f"\nSum over lags 1–24 h: Kalshi→Polymarket {lead_k:.3f}, Polymarket→Kalshi {lead_p:.3f}.")
+    print(
+        f"\nSum over lags 1–24 h: Kalshi→Polymarket {lead_k:.3f}, Polymarket→Kalshi {lead_p:.3f}."
+    )
 
     ev = events(df)
     print(f"\n## 3. Event study: common moves of ≥ {MOVE * 100:.0f}¢ within {WINDOW // 60} hours\n")
     if ev.height:
         lead = ev.drop_nulls("kalshi_lead_min")
-        print(f"{ev.height} events. Kalshi reached the halfway point first in "
-              f"{(lead['kalshi_lead_min'] > 0).sum()}, Polymarket first in {(lead['kalshi_lead_min'] < 0).sum()}, "
-              f"same minute in {(lead['kalshi_lead_min'] == 0).sum()}. Median Kalshi lead "
-              f"{lead['kalshi_lead_min'].median():.0f} min (positive = Kalshi first).\n")
+        print(
+            f"{ev.height} events. Kalshi reached the halfway point first in "
+            f"{(lead['kalshi_lead_min'] > 0).sum()}, Polymarket first in {(lead['kalshi_lead_min'] < 0).sum()}, "
+            f"same minute in {(lead['kalshi_lead_min'] == 0).sum()}. Median Kalshi lead "
+            f"{lead['kalshi_lead_min'].median():.0f} min (positive = Kalshi first).\n"
+        )
         print(ev.with_columns(pl.col("start").dt.strftime("%Y-%m-%d %H:%M")))
     else:
         print("No common moves of that size.\n")
     lone = lone_moves(df)
-    print(f"\nShort-lived moves (≥ {MOVE * 100:.0f}¢ within 2 h on one venue, the other flat for 4 h): "
-          f"Kalshi only {lone['kalshi_only']}, Polymarket only {lone['poly_only']}.")
+    print(
+        f"\nShort-lived moves (≥ {MOVE * 100:.0f}¢ within 2 h on one venue, the other flat for 4 h): "
+        f"Kalshi only {lone['kalshi_only']}, Polymarket only {lone['poly_only']}."
+    )
 
     eps = gap_episodes(df)
-    print(f"\n## 4. Gap episodes: venues ≥ {GAP_OPEN * 100:.0f}¢ apart until back within {GAP_CLOSE * 100:.0f}¢\n")
-    print(f"Initiator = venue that moved more in the {LOOKBACK // 60} h before the gap opened; closer = venue that "
-          "moved more toward the other while it closed. Kalshi-initiated and Polymarket-closed = Kalshi led.\n")
+    print(
+        f"\n## 4. Gap episodes: venues ≥ {GAP_OPEN * 100:.0f}¢ apart until back within {GAP_CLOSE * 100:.0f}¢\n"
+    )
+    print(
+        f"Initiator = venue that moved more in the {LOOKBACK // 60} h before the gap opened; closer = venue that "
+        "moved more toward the other while it closed. Kalshi-initiated and Polymarket-closed = Kalshi led.\n"
+    )
     closed = eps.filter(pl.col("closed"))
-    print(closed.group_by("initiator", "closer").agg(
-        pl.len().alias("episodes"), pl.col("hours_open").median().alias("median_hours_open"),
-        pl.col("hours_open").mean().round(1).alias("mean_hours_open"),
-    ).sort("episodes", descending=True))
-    print(f"\n{eps.height} episodes, {closed.height} closed. Median duration {closed['hours_open'].median():.1f} h. "
-          f"Where both venues moved toward each other, Kalshi did "
-          f"{closed['kalshi_share_of_close'].drop_nulls().mean():.0%} of the closing on average "
-          f"({closed['kalshi_share_of_close'].drop_nulls().len()} episodes).\n")
+    print(
+        closed.group_by("initiator", "closer")
+        .agg(
+            pl.len().alias("episodes"),
+            pl.col("hours_open").median().alias("median_hours_open"),
+            pl.col("hours_open").mean().round(1).alias("mean_hours_open"),
+        )
+        .sort("episodes", descending=True)
+    )
+    print(
+        f"\n{eps.height} episodes, {closed.height} closed. Median duration {closed['hours_open'].median():.1f} h. "
+        f"Where both venues moved toward each other, Kalshi did "
+        f"{closed['kalshi_share_of_close'].drop_nulls().mean():.0%} of the closing on average "
+        f"({closed['kalshi_share_of_close'].drop_nulls().len()} episodes).\n"
+    )
     print("Longest episodes:\n")
-    print(eps.sort("hours_open", descending=True).head(10).with_columns(pl.col("opened").dt.strftime("%Y-%m-%d %H:%M")))
+    print(
+        eps.sort("hours_open", descending=True)
+        .head(10)
+        .with_columns(pl.col("opened").dt.strftime("%Y-%m-%d %H:%M"))
+    )
     print(f"\n_Generated {datetime.now(UTC):%Y-%m-%d %H:%M} UTC._")
 
 

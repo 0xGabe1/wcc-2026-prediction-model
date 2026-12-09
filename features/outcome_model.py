@@ -59,14 +59,20 @@ def ordered_logit(
     c = log_c.exp()
     p_black = _sigmoid(-c - eta)
     p_white = _sigmoid(eta - c)
-    return [p_white.alias("p_white"), (1.0 - p_white - p_black).alias("p_draw"), p_black.alias("p_black")]
+    return [
+        p_white.alias("p_white"),
+        (1.0 - p_white - p_black).alias("p_draw"),
+        p_black.alias("p_black"),
+    ]
 
 
 def game_log_loss() -> pl.Expr:
     """Per-game negative log-likelihood. Needs score (1 / 0.5 / 0) and p_white, p_draw, p_black."""
     p = (
-        pl.when(pl.col("score") == 1.0).then(pl.col("p_white"))
-        .when(pl.col("score") == 0.0).then(pl.col("p_black"))
+        pl.when(pl.col("score") == 1.0)
+        .then(pl.col("p_white"))
+        .when(pl.col("score") == 0.0)
+        .then(pl.col("p_black"))
         .otherwise(pl.col("p_draw"))
     )
     return -(p.clip(lower_bound=EPS).log())
@@ -79,21 +85,34 @@ def log_loss(df: pl.DataFrame) -> float:
 
 def brier(df: pl.DataFrame) -> float:
     """Three-class Brier score (sum of squared errors over the three outcomes, averaged)."""
-    w, d, b = (pl.col("score") == 1.0).cast(pl.Float64), (pl.col("score") == 0.5).cast(pl.Float64), (
-        pl.col("score") == 0.0
-    ).cast(pl.Float64)
-    return float(df.select(
-        ((pl.col("p_white") - w) ** 2 + (pl.col("p_draw") - d) ** 2 + (pl.col("p_black") - b) ** 2).mean()
-    ).item())
+    w, d, b = (
+        (pl.col("score") == 1.0).cast(pl.Float64),
+        (pl.col("score") == 0.5).cast(pl.Float64),
+        (pl.col("score") == 0.0).cast(pl.Float64),
+    )
+    return float(
+        df.select(
+            (
+                (pl.col("p_white") - w) ** 2
+                + (pl.col("p_draw") - d) ** 2
+                + (pl.col("p_black") - b) ** 2
+            ).mean()
+        ).item()
+    )
 
 
 def nelder_mead(
-    f: Callable[[list[float]], float], x0: Sequence[float], step: float = 0.2, tol: float = 1e-7,
+    f: Callable[[list[float]], float],
+    x0: Sequence[float],
+    step: float = 0.2,
+    tol: float = 1e-7,
     max_iter: int = 2000,
 ) -> list[float]:
     """Minimise f from x0 (standard reflection / expansion / contraction / shrink)."""
     n = len(x0)
-    simplex = [list(x0)] + [[x + (step if i == j else 0.0) for j, x in enumerate(x0)] for i in range(n)]
+    simplex = [list(x0)] + [
+        [x + (step if i == j else 0.0) for j, x in enumerate(x0)] for i in range(n)
+    ]
     values = [f(p) for p in simplex]
     for _ in range(max_iter):
         order = sorted(range(n + 1), key=values.__getitem__)
@@ -102,7 +121,9 @@ def nelder_mead(
             break
         centroid = [sum(p[j] for p in simplex[:-1]) / n for j in range(n)]
 
-        def along(t: float, centroid: list[float] = centroid, worst: list[float] = simplex[-1]) -> list[float]:
+        def along(
+            t: float, centroid: list[float] = centroid, worst: list[float] = simplex[-1]
+        ) -> list[float]:
             return [c + t * (w - c) for c, w in zip(centroid, worst, strict=True)]
 
         reflected = along(-1.0)
@@ -120,14 +141,21 @@ def nelder_mead(
                 simplex[-1], values[-1] = contracted, fc
             else:
                 best = simplex[0]
-                simplex = [best] + [[b + 0.5 * (x - b) for b, x in zip(best, p, strict=True)] for p in simplex[1:]]
+                simplex = [best] + [
+                    [b + 0.5 * (x - b) for b, x in zip(best, p, strict=True)] for p in simplex[1:]
+                ]
                 values = [values[0]] + [f(p) for p in simplex[1:]]
     return simplex[min(range(n + 1), key=values.__getitem__)]
 
 
 def fit_ordered_logit(
-    train: pl.DataFrame, diff: str, avg: str, edge: Sequence[str] = (), draw: Sequence[str] = (),
-    x0: Sequence[float] | None = None, weight: str | None = None,
+    train: pl.DataFrame,
+    diff: str,
+    avg: str,
+    edge: Sequence[str] = (),
+    draw: Sequence[str] = (),
+    x0: Sequence[float] | None = None,
+    weight: str | None = None,
 ) -> list[float]:
     """Maximum-likelihood fit. Extra features should be roughly unit scale (standardised).
 
@@ -138,13 +166,24 @@ def fit_ordered_logit(
     total = float(data["_w"].sum())
 
     def loss(params: list[float]) -> float:
-        return float(data.select(
-            "score", "_w", *ordered_logit(params, diff, avg, edge, draw)
-        ).select((game_log_loss() * pl.col("_w")).sum()).item()) / total
+        return (
+            float(
+                data.select("score", "_w", *ordered_logit(params, diff, avg, edge, draw))
+                .select((game_log_loss() * pl.col("_w")).sum())
+                .item()
+            )
+            / total
+        )
 
-    start = list(x0) if x0 is not None else [0.1, 0.5, math.log(0.5), 0.0] + [0.0] * (len(edge) + len(draw))
+    start = (
+        list(x0)
+        if x0 is not None
+        else [0.1, 0.5, math.log(0.5), 0.0] + [0.0] * (len(edge) + len(draw))
+    )
     best = nelder_mead(loss, start)
-    return nelder_mead(loss, best, step=0.05)  # restart once: Nelder-Mead can stall in higher dimensions
+    return nelder_mead(
+        loss, best, step=0.05
+    )  # restart once: Nelder-Mead can stall in higher dimensions
 
 
 def elo_formula(draw_rate: float, diff: str) -> list[pl.Expr]:
@@ -153,4 +192,8 @@ def elo_formula(draw_rate: float, diff: str) -> list[pl.Expr]:
     half = draw_rate / 2.0
     p_white = (e - half).clip(lower_bound=EPS)
     p_black = (1.0 - e - half).clip(lower_bound=EPS)
-    return [p_white.alias("p_white"), (1.0 - p_white - p_black).alias("p_draw"), p_black.alias("p_black")]
+    return [
+        p_white.alias("p_white"),
+        (1.0 - p_white - p_black).alias("p_draw"),
+        p_black.alias("p_black"),
+    ]

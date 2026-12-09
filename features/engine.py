@@ -72,13 +72,17 @@ def move_accuracy(wp_before: float, wp_after: float) -> float:
     return min(100.0, max(0.0, 103.1668 * math.exp(-0.04354 * (wp_before - wp_after)) - 3.1669))
 
 
-def game_measures(evals: Sequence[int], start_ply: int = START_PLY) -> dict[str, float | int | None]:
+def game_measures(
+    evals: Sequence[int], start_ply: int = START_PLY
+) -> dict[str, float | int | None]:
     """Per-side accuracy, ACPL, blunders and move count from White-POV evals of consecutive positions.
 
     evals[k] is the position after ply start_ply + k; the move from k to k+1 is ply start_ply + k + 1,
     made by White when start_ply + k is even.
     """
-    out: dict[str, list[float]] = {f"{s}_{m}": [] for s in ("white", "black") for m in ("acc", "cpl", "blunder")}
+    out: dict[str, list[float]] = {
+        f"{s}_{m}": [] for s in ("white", "black") for m in ("acc", "cpl", "blunder")
+    }
     for k in range(len(evals) - 1):
         side, sign = ("white", 1) if (start_ply + k) % 2 == 0 else ("black", -1)
         before, after = sign * evals[k], sign * evals[k + 1]
@@ -130,24 +134,35 @@ def done_ids(directory: Path = ENGINE_DIR) -> set[int]:
 
 
 def run(
-    games: pl.DataFrame, workers: int, nodes: int = NODES, directory: Path = ENGINE_DIR, start_ply: int = START_PLY,
+    games: pl.DataFrame,
+    workers: int,
+    nodes: int = NODES,
+    directory: Path = ENGINE_DIR,
+    start_ply: int = START_PLY,
 ) -> None:
     """Evaluate games (game_id, movetext) not already in directory; flush results in chunks."""
     directory.mkdir(parents=True, exist_ok=True)
     finished = done_ids(directory)
     todo = games.filter(~pl.col("game_id").is_in(list(finished)))
-    tasks = [(gid, fens_from(mt, start_ply)) for gid, mt in todo.select("game_id", "movetext").iter_rows()]
+    tasks = [
+        (gid, fens_from(mt, start_ply))
+        for gid, mt in todo.select("game_id", "movetext").iter_rows()
+    ]
     skipped = sum(1 for _, f in tasks if not f)
     tasks = [t for t in tasks if t[1]]
     n_pos = sum(len(f) for _, f in tasks)
-    print(f"{len(finished):,} already done; {len(tasks):,} games / {n_pos:,} positions to analyse "
-          f"({skipped} unparsable or too short)", file=sys.stderr)
+    print(
+        f"{len(finished):,} already done; {len(tasks):,} games / {n_pos:,} positions to analyse "
+        f"({skipped} unparsable or too short)",
+        file=sys.stderr,
+    )
     part = len(list(directory.glob("evals-*.parquet")))
     t0, buffer, positions = time.time(), [], 0
 
     def flush(rows: Iterable[tuple[int, list[int]]], part: int) -> None:
-        pl.DataFrame(list(rows), schema={"game_id": pl.UInt32, "evals": pl.List(pl.Int32)}, orient="row").write_parquet(
-            directory / f"evals-{part:05d}.parquet")
+        pl.DataFrame(
+            list(rows), schema={"game_id": pl.UInt32, "evals": pl.List(pl.Int32)}, orient="row"
+        ).write_parquet(directory / f"evals-{part:05d}.parquet")
 
     with mp.get_context("spawn").Pool(workers, initializer=_init_worker, initargs=(nodes,)) as pool:
         for gid, evals in pool.imap_unordered(_analyse, tasks, chunksize=1):
@@ -157,8 +172,11 @@ def run(
                 flush(buffer, part)
                 part, buffer = part + 1, []
                 rate = positions / (time.time() - t0)
-                print(f"  {positions:,}/{n_pos:,} positions, {rate:.0f}/s, "
-                      f"~{(n_pos - positions) / rate / 60:.0f} min left", file=sys.stderr)
+                print(
+                    f"  {positions:,}/{n_pos:,} positions, {rate:.0f}/s, "
+                    f"~{(n_pos - positions) / rate / 60:.0f} min left",
+                    file=sys.stderr,
+                )
     if buffer:
         flush(buffer, part)
     print(f"done: {positions:,} positions in {time.time() - t0:,.0f}s", file=sys.stderr)

@@ -59,11 +59,15 @@ def test_match_agrees_with_monte_carlo() -> None:
         return 1.0 if u < g.win else 0.5 if u < g.win + g.draw else 0.0
 
     def stage(p: Pairing, n: int, white_first: bool) -> float:
-        return sum(play(p.white if (i % 2 == 0) == white_first else p.black) for i in range(n)) - n / 2
+        return (
+            sum(play(p.white if (i % 2 == 0) == white_first else p.black) for i in range(n)) - n / 2
+        )
 
     wins, n = 0, 100_000
     for _ in range(n):
-        a = sum(play(classical.white) for _ in range(7)) + sum(play(classical.black) for _ in range(7))
+        a = sum(play(classical.white) for _ in range(7)) + sum(
+            play(classical.black) for _ in range(7)
+        )
         if a != 7:
             wins += a > 7
             continue
@@ -92,8 +96,12 @@ def test_match_from_live_scores() -> None:
     assert match_from(classical, rapid, blitz, 0.0, 3, 3)["a_wins"] == pytest.approx(0.0)
     # One game left at 6.5-6.5: win -> match, draw -> tie-break (0.5), loss -> out
     g = classical.white
-    assert match_from(classical, rapid, blitz, 6.5, 1, 0)["a_wins"] == pytest.approx(g.win + g.draw * 0.5)
+    assert match_from(classical, rapid, blitz, 6.5, 1, 0)["a_wins"] == pytest.approx(
+        g.win + g.draw * 0.5
+    )
     # Consistency: today's price = expectation over the next game's result
     now = match_from(classical, rapid, blitz, 2.0, 5, 5)["a_wins"]
-    after = [match_from(classical, rapid, blitz, 2.0 + pts, 4, 5)["a_wins"] for pts in (1.0, 0.5, 0.0)]
+    after = [
+        match_from(classical, rapid, blitz, 2.0 + pts, 4, 5)["a_wins"] for pts in (1.0, 0.5, 0.0)
+    ]
     assert now == pytest.approx(g.win * after[0] + g.draw * after[1] + g.loss * after[2])

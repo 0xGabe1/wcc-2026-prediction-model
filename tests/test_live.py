@@ -13,8 +13,16 @@ from models.wcc_match.live import (
 )
 
 EVEN = ((0.3, 0.5, 0.2), (0.2, 0.5, 0.3))
-BASE = Baseline(eta_white=0.1, logc_white=0.45, eta_black=-0.5, logc_black=0.35, rapid=EVEN, blitz=EVEN,
-                sigma_draw=0.3, sigma_strength=0.15)
+BASE = Baseline(
+    eta_white=0.1,
+    logc_white=0.45,
+    eta_black=-0.5,
+    logc_black=0.35,
+    rapid=EVEN,
+    blitz=EVEN,
+    sigma_draw=0.3,
+    sigma_strength=0.15,
+)
 ALT = colours("gukesh")
 
 
@@ -40,8 +48,10 @@ def test_price_is_the_expected_next_price() -> None:
     for results in ([], ["D", "W"], ["L", "D", "D"]):
         res = price(BASE, results, ALT)
         nxt = res["next"]
-        expected = sum(getattr(nxt["probs"], k) * nxt["price_after"][r]
-                       for k, r in (("win", "W"), ("draw", "D"), ("loss", "L")))
+        expected = sum(
+            getattr(nxt["probs"], k) * nxt["price_after"][r]
+            for k, r in (("win", "W"), ("draw", "D"), ("loss", "L"))
+        )
         assert res["p_gukesh"] == pytest.approx(expected, abs=1e-9)
 
 

@@ -67,7 +67,7 @@ def parse_time_control(tag: str | None) -> Format:
     if ("/" in tc or ":" in tc) and (minutes := _periods(tc.replace(" ", ""))) is not None:
         return format_from_minutes(minutes)
     if mins := TEXT_MIN_RE.search(tc):
-        sec = TEXT_SEC_RE.search(tc[mins.end():])
+        sec = TEXT_SEC_RE.search(tc[mins.end() :])
         return format_from_minutes(int(mins.group(1)) + (int(sec.group(1)) if sec else 0))
     for word, fmt in LABELS.items():
         if word in tc:

@@ -40,16 +40,22 @@ def kalshi_book(raw: dict) -> dict:
     book = raw["orderbook_fp"]
     yes = [[float(p), float(s)] for p, s in book.get("yes_dollars") or []]
     no = [[float(p), float(s)] for p, s in book.get("no_dollars") or []]
-    return {"bids": sorted(yes, reverse=True)[:DEPTH],
-            "asks": sorted([[round(1 - p, 4), s] for p, s in no])[:DEPTH]}
+    return {
+        "bids": sorted(yes, reverse=True)[:DEPTH],
+        "asks": sorted([[round(1 - p, 4), s] for p, s in no])[:DEPTH],
+    }
 
 
 def poly_book(raw: dict) -> dict:
     bids = sorted(([float(x["price"]), float(x["size"])] for x in raw["bids"]), reverse=True)
     asks = sorted([float(x["price"]), float(x["size"])] for x in raw["asks"])
     last = raw.get("last_trade_price")
-    return {"book_t": int(raw["timestamp"]) / 1000, "bids": bids[:DEPTH], "asks": asks[:DEPTH],
-            "last": float(last) if last else None}
+    return {
+        "book_t": int(raw["timestamp"]) / 1000,
+        "bids": bids[:DEPTH],
+        "asks": asks[:DEPTH],
+        "last": float(last) if last else None,
+    }
 
 
 def gukesh_quote(books: dict[str, dict]) -> tuple[float | None, float | None]:
@@ -110,6 +116,7 @@ def summary(row: dict, fair: float | None = None) -> dict:
 def status(s: dict) -> str:
     def q(v: str) -> str:
         return f"{v} {s[v][0]:.2f}/{s[v][1]:.2f}" if v in s and None not in s[v] else f"{v} --"
+
     parts = [datetime.fromtimestamp(s["t"], UTC).strftime("%H:%M:%S"), q("kalshi"), q("poly")]
     if "gap" in s:
         parts.append(f"gap {100 * s['gap']:+.1f}c")
@@ -135,12 +142,22 @@ def poly_markets() -> tuple[dict[str, str], float]:
 def poll(tokens: dict[str, str], poly_rate: float) -> dict:
     row: dict = {"t": time.time(), "poly_fee_rate": poly_rate}
     for venue, fetch in (
-        ("kalshi", lambda who: kalshi_book(get(f"{KALSHI}/markets/{KALSHI_TICKERS[who]}/orderbook", {"depth": DEPTH}))),
+        (
+            "kalshi",
+            lambda who: kalshi_book(
+                get(f"{KALSHI}/markets/{KALSHI_TICKERS[who]}/orderbook", {"depth": DEPTH})
+            ),
+        ),
         ("poly", lambda who: poly_book(get(f"{CLOB}/book", {"token_id": tokens[who]}))),
     ):
         try:
             row[venue] = {who: {"t": time.time(), **fetch(who)} for who in ("gukesh", "sindarov")}
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as exc:  # log and keep polling
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            KeyError,
+            ValueError,
+        ) as exc:  # log and keep polling
             row[f"{venue}_error"] = repr(exc)
     return row
 
@@ -157,13 +174,17 @@ def record(every: float, hours: float, fair: float | None) -> None:
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")
         errors = [k for k in row if k.endswith("_error")]
-        print(status(summary(row, fair)) + (f"  [{', '.join(errors)}]" if errors else ""), flush=True)
+        print(
+            status(summary(row, fair)) + (f"  [{', '.join(errors)}]" if errors else ""), flush=True
+        )
         time.sleep(max(0.0, every - (time.time() - start)))
     print(f"done; logged to {OUT}", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--every", type=float, default=20, help="seconds between polls")
     ap.add_argument("--hours", type=float, default=7, help="how long to run")
     ap.add_argument("--fair", type=float, help="model probability that Gukesh wins the match")
