@@ -51,7 +51,9 @@ WINDOWS = {"3m": 3, "12m": 12, "24m": 24}
 # --------------------------------------------------------------------------- #
 def base_games() -> pl.DataFrame:
     games = pl.scan_parquet(OUT_GAMES).filter(pl.col("period") >= FIRST_YEAR * 12)
-    meta = pl.scan_parquet(CLASSIFIED).select("game_id", "event_key", "Event", "round_no", "game_no", "ECO", "date")
+    meta = pl.scan_parquet(CLASSIFIED).select(
+        "game_id", "event_key", "Event", "round_no", "game_no", "ECO", "date"
+    )
     return (
         games.join(meta, on="game_id", how="left")
         .with_columns(
@@ -77,13 +79,20 @@ def fide_wide(ids: pl.Series) -> pl.LazyFrame:
 
 def attach_fide(g: pl.DataFrame) -> pl.DataFrame:
     wide = fide_wide(pl.concat([g["white_fid"], g["black_fid"]])).collect()
-    ago = wide.select("fide_id", pl.col("month").dt.offset_by("12mo"), pl.col("standard").alias("std_12m_ago"))
+    ago = wide.select(
+        "fide_id", pl.col("month").dt.offset_by("12mo"), pl.col("standard").alias("std_12m_ago")
+    )
     for side in ("white", "black"):
-        g = (
-            g.join(wide.rename({c: f"{side}_{c}" for c in ("standard", "rapid", "blitz")}),
-                   left_on=[f"{side}_fid", "month"], right_on=["fide_id", "month"], how="left")
-            .join(ago.rename({"std_12m_ago": f"{side}_std_12m_ago"}),
-                  left_on=[f"{side}_fid", "month"], right_on=["fide_id", "month"], how="left")
+        g = g.join(
+            wide.rename({c: f"{side}_{c}" for c in ("standard", "rapid", "blitz")}),
+            left_on=[f"{side}_fid", "month"],
+            right_on=["fide_id", "month"],
+            how="left",
+        ).join(
+            ago.rename({"std_12m_ago": f"{side}_std_12m_ago"}),
+            left_on=[f"{side}_fid", "month"],
+            right_on=["fide_id", "month"],
+            how="left",
         )
     return g.with_columns(
         (pl.col("white_standard") - pl.col("black_standard")).alias("fide_diff"),
@@ -93,8 +102,11 @@ def attach_fide(g: pl.DataFrame) -> pl.DataFrame:
 
 def attach_expected(g: pl.DataFrame) -> tuple[pl.DataFrame, list[float]]:
     """Baseline probabilities from a model fitted on 2015 games only (no later information)."""
-    fit = g.filter((pl.col("year") == FIRST_YEAR) & (pl.col("white_standard") >= 1800)
-                   & (pl.col("black_standard") >= 1800))
+    fit = g.filter(
+        (pl.col("year") == FIRST_YEAR)
+        & (pl.col("white_standard") >= 1800)
+        & (pl.col("black_standard") >= 1800)
+    )
     params = fit_ordered_logit(fit, "fide_diff", "fide_avg")
     rated = pl.col("fide_diff").is_not_null()
     probs = ordered_logit(params, "fide_diff", "fide_avg")
@@ -105,21 +117,33 @@ def attach_expected(g: pl.DataFrame) -> tuple[pl.DataFrame, list[float]]:
 
 def eco_draw_rates(g: pl.DataFrame) -> pl.DataFrame:
     """Draw rate per ECO among games with both players 2400+, using only earlier years, shrunk to the mean."""
-    strong = g.filter((pl.col("white_standard") >= 2400) & (pl.col("black_standard") >= 2400)
-                      & pl.col("ECO").is_not_null())
+    strong = g.filter(
+        (pl.col("white_standard") >= 2400)
+        & (pl.col("black_standard") >= 2400)
+        & pl.col("ECO").is_not_null()
+    )
     overall = strong["score"].eq(0.5).mean()
-    per_year = strong.group_by("ECO", "year").agg(pl.len().alias("n"), (pl.col("score") == 0.5).sum().alias("d"))
-    years = pl.DataFrame({"year": list(range(FIRST_YEAR, g["year"].max() + 1))}, schema={"year": pl.Int32})
+    per_year = strong.group_by("ECO", "year").agg(
+        pl.len().alias("n"), (pl.col("score") == 0.5).sum().alias("d")
+    )
+    years = pl.DataFrame(
+        {"year": list(range(FIRST_YEAR, g["year"].max() + 1))}, schema={"year": pl.Int32}
+    )
     grid = per_year.select("ECO").unique().join(years, how="cross")
     cum = (
-        grid.join(per_year.with_columns(pl.col("year").cast(pl.Int32)), on=["ECO", "year"], how="left")
-        .fill_null(0).sort("ECO", "year")
+        grid.join(
+            per_year.with_columns(pl.col("year").cast(pl.Int32)), on=["ECO", "year"], how="left"
+        )
+        .fill_null(0)
+        .sort("ECO", "year")
         .with_columns(pl.col("n").cum_sum().over("ECO"), pl.col("d").cum_sum().over("ECO"))
         # rate usable in year y = counts through y - 1
         .with_columns((pl.col("year") + 1).alias("year"))
     )
     return cum.select(
-        "ECO", "year", ((pl.col("d") + K_ECO * overall) / (pl.col("n") + K_ECO) - overall).alias("eco_draw")
+        "ECO",
+        "year",
+        ((pl.col("d") + K_ECO * overall) / (pl.col("n") + K_ECO) - overall).alias("eco_draw"),
     )
 
 
@@ -133,13 +157,19 @@ def player_rows(g: pl.DataFrame) -> pl.DataFrame:
     for side, opp, sign in (("white", "black", 1.0), ("black", "white", -1.0)):
         me_score = pl.col("score") if sign > 0 else 1.0 - pl.col("score")
         me_exp = exp_white if sign > 0 else 1.0 - exp_white
-        rows.append(g.select(
-            pl.col(f"{side}_id").alias("player_id"), "period", pl.lit(side).alias("colour"),
-            (me_score - me_exp).alias("resid"),
-            ((pl.col("score") == 0.5).cast(pl.Float64) - pl.col("base_p_draw")).alias("draw_res"),
-            pl.col(f"{opp}_standard").alias("opp_std"),
-            "eco_draw",
-        ))
+        rows.append(
+            g.select(
+                pl.col(f"{side}_id").alias("player_id"),
+                "period",
+                pl.lit(side).alias("colour"),
+                (me_score - me_exp).alias("resid"),
+                ((pl.col("score") == 0.5).cast(pl.Float64) - pl.col("base_p_draw")).alias(
+                    "draw_res"
+                ),
+                pl.col(f"{opp}_standard").alias("opp_std"),
+                "eco_draw",
+            )
+        )
     return pl.concat(rows)
 
 
@@ -149,21 +179,32 @@ def player_months(rows: pl.DataFrame) -> pl.DataFrame:
     w, b = pl.col("colour") == "white", pl.col("colour") == "black"
     elite = has & (pl.col("opp_std") >= 2700)
     eco = pl.col("eco_draw").is_not_null()
-    sums = rows.group_by("player_id", "period").agg(
-        pl.len().alias("n_all"),
-        has.sum().alias("n_exp"), pl.col("resid").sum().alias("s_resid"), pl.col("draw_res").sum().alias("s_draw"),
-        (has & w).sum().alias("n_exp_w"), pl.col("resid").filter(w).sum().alias("s_resid_w"),
-        pl.col("draw_res").filter(w).sum().alias("s_draw_w"),
-        (has & b).sum().alias("n_exp_b"), pl.col("resid").filter(b).sum().alias("s_resid_b"),
-        pl.col("draw_res").filter(b).sum().alias("s_draw_b"),
-        elite.sum().alias("n_elite"), pl.col("resid").filter(elite).sum().alias("s_resid_elite"),
-        (eco & w).sum().alias("n_eco_w"), pl.col("eco_draw").filter(w).sum().alias("s_eco_w"),
-        (eco & b).sum().alias("n_eco_b"), pl.col("eco_draw").filter(b).sum().alias("s_eco_b"),
-    ).sort("player_id", "period")
-    cols = [c for c in sums.columns if c not in ("player_id", "period")]
-    return sums.with_columns(pl.col(c).cast(pl.Float64).cum_sum().over("player_id") for c in cols).with_columns(
-        pl.col("period").alias("last_period")
+    sums = (
+        rows.group_by("player_id", "period")
+        .agg(
+            pl.len().alias("n_all"),
+            has.sum().alias("n_exp"),
+            pl.col("resid").sum().alias("s_resid"),
+            pl.col("draw_res").sum().alias("s_draw"),
+            (has & w).sum().alias("n_exp_w"),
+            pl.col("resid").filter(w).sum().alias("s_resid_w"),
+            pl.col("draw_res").filter(w).sum().alias("s_draw_w"),
+            (has & b).sum().alias("n_exp_b"),
+            pl.col("resid").filter(b).sum().alias("s_resid_b"),
+            pl.col("draw_res").filter(b).sum().alias("s_draw_b"),
+            elite.sum().alias("n_elite"),
+            pl.col("resid").filter(elite).sum().alias("s_resid_elite"),
+            (eco & w).sum().alias("n_eco_w"),
+            pl.col("eco_draw").filter(w).sum().alias("s_eco_w"),
+            (eco & b).sum().alias("n_eco_b"),
+            pl.col("eco_draw").filter(b).sum().alias("s_eco_b"),
+        )
+        .sort("player_id", "period")
     )
+    cols = [c for c in sums.columns if c not in ("player_id", "period")]
+    return sums.with_columns(
+        pl.col(c).cast(pl.Float64).cum_sum().over("player_id") for c in cols
+    ).with_columns(pl.col("period").alias("last_period"))
 
 
 def window_sums(keys: pl.DataFrame, cum: pl.DataFrame, months: int) -> pl.DataFrame:
@@ -173,15 +214,20 @@ def window_sums(keys: pl.DataFrame, cum: pl.DataFrame, months: int) -> pl.DataFr
     def asof(offset: int) -> pl.DataFrame:
         left = keys.with_columns((pl.col("period") - offset).alias("t")).sort("t")
         right = cum.drop("last_period").rename({"period": "t"}).sort("t")
-        return left.join_asof(right, on="t", by="player_id", strategy="backward",
-                              check_sortedness=False).sort("row")
+        return left.join_asof(
+            right, on="t", by="player_id", strategy="backward", check_sortedness=False
+        ).sort("row")
 
     upto, before = asof(1), asof(months + 1)
-    return upto.select("row", *[(pl.col(c).fill_null(0) - before[c].fill_null(0)).alias(c) for c in cols])
+    return upto.select(
+        "row", *[(pl.col(c).fill_null(0) - before[c].fill_null(0)).alias(c) for c in cols]
+    )
 
 
 def side_features(g: pl.DataFrame, cum: pl.DataFrame, side: str) -> pl.DataFrame:
-    keys = g.select(pl.int_range(pl.len()).alias("row"), pl.col(f"{side}_id").alias("player_id"), "period")
+    keys = g.select(
+        pl.int_range(pl.len()).alias("row"), pl.col(f"{side}_id").alias("player_id"), "period"
+    )
     out = keys.select("row")
     w = {name: window_sums(keys, cum, m) for name, m in WINDOWS.items()}
     c = "w" if side == "white" else "b"
@@ -196,9 +242,15 @@ def side_features(g: pl.DataFrame, cum: pl.DataFrame, side: str) -> pl.DataFrame
         w["3m"]["n_all"].alias("games_3m"),
     )
     last = (
-        keys.with_columns((pl.col("period") - 1).alias("t")).sort("t")
-        .join_asof(cum.select("player_id", pl.col("period").alias("t"), "last_period").sort("t"), on="t",
-                   by="player_id", strategy="backward", check_sortedness=False)
+        keys.with_columns((pl.col("period") - 1).alias("t"))
+        .sort("t")
+        .join_asof(
+            cum.select("player_id", pl.col("period").alias("t"), "last_period").sort("t"),
+            on="t",
+            by="player_id",
+            strategy="backward",
+            check_sortedness=False,
+        )
         .sort("row")
     )
     idle = (keys["period"] - last["last_period"]).fill_null(24).clip(upper_bound=24)
@@ -207,30 +259,54 @@ def side_features(g: pl.DataFrame, cum: pl.DataFrame, side: str) -> pl.DataFrame
 
 def match_context(g: pl.DataFrame) -> pl.DataFrame:
     """is_match and White's lead in the mini-match before this game."""
-    players = pl.concat([g.select("event_key", pl.col("white_id").alias("p")),
-                         g.select("event_key", pl.col("black_id").alias("p"))])
+    players = pl.concat(
+        [
+            g.select("event_key", pl.col("white_id").alias("p")),
+            g.select("event_key", pl.col("black_id").alias("p")),
+        ]
+    )
     two_player = (
-        players.group_by("event_key").agg(pl.col("p").n_unique().alias("np"), (pl.len() / 2).alias("games"))
-        .filter((pl.col("np") == 2) & (pl.col("games") >= 2))  # one game between two players is not a match
+        players.group_by("event_key")
+        .agg(pl.col("p").n_unique().alias("np"), (pl.len() / 2).alias("games"))
+        .filter(
+            (pl.col("np") == 2) & (pl.col("games") >= 2)
+        )  # one game between two players is not a match
     )
     first = pl.min_horizontal("white_id", "black_id")
     g = g.with_columns(
-        (pl.col("event_key").is_in(two_player["event_key"].implode())
-         | (pl.col("Event").fill_null("").str.contains("World Cup") & pl.col("game_no").is_not_null()))
-        .alias("is_match"),
-        pl.concat_str(first, pl.max_horizontal("white_id", "black_id"), separator="|").alias("pair"),
-        pl.when(pl.col("white_id") == first).then(pl.col("score")).otherwise(1.0 - pl.col("score")).alias("_first_pts"),
+        (
+            pl.col("event_key").is_in(two_player["event_key"].implode())
+            | (
+                pl.col("Event").fill_null("").str.contains("World Cup")
+                & pl.col("game_no").is_not_null()
+            )
+        ).alias("is_match"),
+        pl.concat_str(first, pl.max_horizontal("white_id", "black_id"), separator="|").alias(
+            "pair"
+        ),
+        pl.when(pl.col("white_id") == first)
+        .then(pl.col("score"))
+        .otherwise(1.0 - pl.col("score"))
+        .alias("_first_pts"),
     )
     order = ["event_key", "pair", "round_no", "game_no", "date", "game_id"]
     lead_first = (
-        (2.0 * pl.col("_first_pts") - 1.0).cum_sum().shift(1).fill_null(0.0).over(["event_key", "pair"],
-                                                                                    order_by=order[2:])
+        (2.0 * pl.col("_first_pts") - 1.0)
+        .cum_sum()
+        .shift(1)
+        .fill_null(0.0)
+        .over(["event_key", "pair"], order_by=order[2:])
     )
-    return g.with_columns(
-        pl.when(pl.col("is_match"))
-        .then(pl.when(pl.col("white_id") == first).then(lead_first).otherwise(-lead_first))
-        .otherwise(0.0).alias("match_lead"),
-    ).with_columns(pl.col("match_lead").abs().alias("match_abs_lead")).drop("pair", "_first_pts")
+    return (
+        g.with_columns(
+            pl.when(pl.col("is_match"))
+            .then(pl.when(pl.col("white_id") == first).then(lead_first).otherwise(-lead_first))
+            .otherwise(0.0)
+            .alias("match_lead"),
+        )
+        .with_columns(pl.col("match_lead").abs().alias("match_abs_lead"))
+        .drop("pair", "_first_pts")
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -243,13 +319,23 @@ def build() -> pl.DataFrame:
     eco = eco_draw_rates(g)
     g = g.join(eco, left_on=["ECO", "year"], right_on=["ECO", "year"], how="left")
     cum = player_months(player_rows(g))
-    g = pl.concat([g, side_features(g, cum, "white"), side_features(g, cum, "black")], how="horizontal")
+    g = pl.concat(
+        [g, side_features(g, cum, "white"), side_features(g, cum, "black")], how="horizontal"
+    )
     g = match_context(g)
 
-    births = pl.read_parquet(FIDE_PLAYERS).select("fide_id", "birth_year").filter(pl.col("birth_year") > 1900)
+    births = (
+        pl.read_parquet(FIDE_PLAYERS)
+        .select("fide_id", "birth_year")
+        .filter(pl.col("birth_year") > 1900)
+    )
     for side in ("white", "black"):
-        g = g.join(births.rename({"birth_year": f"{side}_birth"}), left_on=f"{side}_fid", right_on="fide_id",
-                   how="left")
+        g = g.join(
+            births.rename({"birth_year": f"{side}_birth"}),
+            left_on=f"{side}_fid",
+            right_on="fide_id",
+            how="left",
+        )
         g = g.with_columns((pl.col("year") - pl.col(f"{side}_birth")).alias(f"{side}_age"))
 
     edge_pairs = {
@@ -262,16 +348,23 @@ def build() -> pl.DataFrame:
     }
     return g.with_columns(
         *[(pl.col(a) - pl.col(b)).alias(f"edge_{name}") for name, (a, b) in edge_pairs.items()],
-        (pl.col("white_standard") - pl.col("white_std_12m_ago")
-         - (pl.col("black_standard") - pl.col("black_std_12m_ago"))).alias("edge_trend_12m"),
+        (
+            pl.col("white_standard")
+            - pl.col("white_std_12m_ago")
+            - (pl.col("black_standard") - pl.col("black_std_12m_ago"))
+        ).alias("edge_trend_12m"),
         (pl.col("white_age") - pl.col("black_age")).alias("edge_age"),
-        ((pl.col("white_age") <= 21).cast(pl.Float64) - (pl.col("black_age") <= 21).cast(pl.Float64))
-        .alias("edge_young"),
+        (
+            (pl.col("white_age") <= 21).cast(pl.Float64)
+            - (pl.col("black_age") <= 21).cast(pl.Float64)
+        ).alias("edge_young"),
         (pl.col("white_rapid") - pl.col("black_rapid")).alias("edge_rapid_diff"),
         (pl.col("white_blitz") - pl.col("black_blitz")).alias("edge_blitz_diff"),
         pl.col("match_lead").alias("edge_match_lead"),
         (pl.col("white_draw_24m") + pl.col("black_draw_24m")).alias("draw_draw_24m"),
-        (pl.col("white_draw_colour_24m") + pl.col("black_draw_colour_24m")).alias("draw_draw_colour_24m"),
+        (pl.col("white_draw_colour_24m") + pl.col("black_draw_colour_24m")).alias(
+            "draw_draw_colour_24m"
+        ),
         (pl.col("white_rep_draw_24m") + pl.col("black_rep_draw_24m")).alias("draw_rep_draw_24m"),
         (pl.col("white_games_3m") + pl.col("black_games_3m")).alias("draw_games_3m"),
         ((pl.col("white_age") + pl.col("black_age")) / 2).alias("draw_mean_age"),

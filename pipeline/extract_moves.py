@@ -32,11 +32,14 @@ ELITE, ELITE_FROM, HISTORY_FROM = 2600, 2021, 2019
 def selected_games(features: pl.DataFrame) -> pl.DataFrame:
     """game_id, year, white_id, black_id for all games since HISTORY_FROM of players with elite games."""
     elite = features.filter(
-        (pl.col("white_standard") >= ELITE) & (pl.col("black_standard") >= ELITE) & (pl.col("year") >= ELITE_FROM)
+        (pl.col("white_standard") >= ELITE)
+        & (pl.col("black_standard") >= ELITE)
+        & (pl.col("year") >= ELITE_FROM)
     )
     players = pl.concat([elite["white_id"], elite["black_id"]]).unique().implode()
     return features.filter(
-        (pl.col("year") >= HISTORY_FROM) & (pl.col("white_id").is_in(players) | pl.col("black_id").is_in(players))
+        (pl.col("year") >= HISTORY_FROM)
+        & (pl.col("white_id").is_in(players) | pl.col("black_id").is_in(players))
     ).select("game_id", "year", "white_id", "black_id")
 
 
@@ -45,7 +48,12 @@ def pick(games: Iterable[dict], wanted: set[int]) -> Iterator[dict]:
     last = max(wanted)
     for i, g in enumerate(games):
         if i in wanted:
-            yield {"game_id": i, "White": g["White"], "Black": g["Black"], "movetext": g["movetext"]}
+            yield {
+                "game_id": i,
+                "White": g["White"],
+                "Black": g["Black"],
+                "movetext": g["movetext"],
+            }
         if i >= last:
             return
 
@@ -59,15 +67,26 @@ def main() -> None:
         rows.append(row)
         if len(rows) % 10_000 == 0:
             print(f"  {len(rows):,} found, {time.time() - t0:,.0f}s", file=sys.stderr)
-    out = pl.DataFrame(rows, schema={"game_id": pl.UInt32, "White": pl.Utf8, "Black": pl.Utf8, "movetext": pl.Utf8})
+    out = pl.DataFrame(
+        rows, schema={"game_id": pl.UInt32, "White": pl.Utf8, "Black": pl.Utf8, "movetext": pl.Utf8}
+    )
 
     # Check the game_id -> PGN mapping against the header table
-    headers = pl.scan_parquet("data/processed/games/*.parquet").with_row_index("game_id").select(
-        "game_id", "White", "Black").filter(pl.col("game_id").is_in(list(ids))).collect()
+    headers = (
+        pl.scan_parquet("data/processed/games/*.parquet")
+        .with_row_index("game_id")
+        .select("game_id", "White", "Black")
+        .filter(pl.col("game_id").is_in(list(ids)))
+        .collect()
+    )
     check = out.join(headers, on="game_id", suffix="_hdr")
-    mismatched = check.filter((pl.col("White") != pl.col("White_hdr")) | (pl.col("Black") != pl.col("Black_hdr")))
-    print(f"found {out.height:,} of {len(ids):,}; name mismatches vs header table: {mismatched.height}",
-          file=sys.stderr)
+    mismatched = check.filter(
+        (pl.col("White") != pl.col("White_hdr")) | (pl.col("Black") != pl.col("Black_hdr"))
+    )
+    print(
+        f"found {out.height:,} of {len(ids):,}; name mismatches vs header table: {mismatched.height}",
+        file=sys.stderr,
+    )
     if mismatched.height:
         raise SystemExit("game_id mapping is wrong; not writing")
     out.write_parquet(OUT, compression="zstd")

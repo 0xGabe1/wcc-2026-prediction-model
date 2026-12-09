@@ -63,34 +63,47 @@ VARIANTS = [
 def junior_residuals(min_rating: int, from_year: int = 2018) -> pl.DataFrame:
     """Mean (actual - FIDE-expected) score per player-game, in percentage points, by half-year and age."""
     games = pl.scan_parquet(pf.OUT).filter(
-        pl.col("base_p_white").is_not_null() & (pl.col("year") >= from_year)
-        & (pl.col("white_standard") >= 2000) & (pl.col("black_standard") >= 2000)
+        pl.col("base_p_white").is_not_null()
+        & (pl.col("year") >= from_year)
+        & (pl.col("white_standard") >= 2000)
+        & (pl.col("black_standard") >= 2000)
     )
     expected = pl.col("base_p_white") + 0.5 * pl.col("base_p_draw")
 
     def side(colour: str, residual: pl.Expr) -> pl.LazyFrame:
         return games.select(
-            "year", (pl.col("month").dt.month() <= 6).alias("h1"), pl.col(f"{colour}_age").alias("age"),
-            pl.col(f"{colour}_standard").alias("rating"), residual.alias("residual"),
+            "year",
+            (pl.col("month").dt.month() <= 6).alias("h1"),
+            pl.col(f"{colour}_age").alias("age"),
+            pl.col(f"{colour}_standard").alias("rating"),
+            residual.alias("residual"),
         )
 
     band = pl.lit(None, dtype=pl.Utf8)
     for lo, hi, label in reversed(AGE_BANDS):
         band = pl.when(pl.col("age").is_between(lo, hi)).then(pl.lit(label)).otherwise(band)
     rows = (
-        pl.concat([side("white", pl.col("score") - expected), side("black", expected - pl.col("score"))])
+        pl.concat(
+            [side("white", pl.col("score") - expected), side("black", expected - pl.col("score"))]
+        )
         .filter(pl.col("age").is_not_null() & (pl.col("rating") >= min_rating))
         .with_columns(
-            (pl.col("year").cast(pl.Utf8) + pl.when(pl.col("h1")).then(pl.lit(" H1")).otherwise(pl.lit(" H2")))
-            .alias("half"),
+            (
+                pl.col("year").cast(pl.Utf8)
+                + pl.when(pl.col("h1")).then(pl.lit(" H1")).otherwise(pl.lit(" H2"))
+            ).alias("half"),
             band.alias("age_band"),
         )
         .collect()
     )
-    table = rows.group_by("half", "age_band").agg((pl.col("residual").mean() * 100).round(1).alias("pp"))
+    table = rows.group_by("half", "age_band").agg(
+        (pl.col("residual").mean() * 100).round(1).alias("pp")
+    )
     counts = rows.group_by("half").agg((pl.len() // 2).alias("games"))
     return (
-        table.pivot(on="age_band", index="half", values="pp").join(counts, on="half").sort("half")
+        table.pivot(on="age_band", index="half", values="pp")
+        .join(counts, on="half")
+        .sort("half")
         .select("half", "games", *[b[2] for b in AGE_BANDS])
     )
 
@@ -103,24 +116,38 @@ def train_set(v: Variant, to_year: int) -> pl.DataFrame:
 def compare(test: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, list[float]]]:
     losses, rows, params = {}, [], {}
     for v in VARIANTS:
-        model = fit_classical(train_set(v, TRAIN_TO), edge=v.edge, weight="weight" if v.half_life else None)
+        model = fit_classical(
+            train_set(v, TRAIN_TO), edge=v.edge, weight="weight" if v.half_life else None
+        )
         p = model.probs(test)
         losses[v.name] = p.select(game_log_loss()).to_series()
         params[v.name] = model.params
         age = dict(zip(model.edge, model.params[4:], strict=False))
-        rows.append({
-            "variant": v.name, "train_games": train_set(v, TRAIN_TO).height,
-            "log_loss": round(log_loss(p), 4), "brier": round(brier(p), 4),
-            "age_coef": round(age["edge_age"], 3), "age_catchup_coef": round(age.get(AGE_CATCHUP, 0.0), 3),
-        })
+        rows.append(
+            {
+                "variant": v.name,
+                "train_games": train_set(v, TRAIN_TO).height,
+                "log_loss": round(log_loss(p), 4),
+                "brier": round(brier(p), 4),
+                "age_coef": round(age["edge_age"], 3),
+                "age_catchup_coef": round(age.get(AGE_CATCHUP, 0.0), 3),
+            }
+        )
         print(f"  fitted {v.name}", file=sys.stderr)
     ref = losses["2021+"]
-    out = pl.DataFrame(rows).with_columns(pl.Series("vs_2021+_x1000", [
-        "—" if name == "2021+" else
-        "{improvement:.1f} ({ci_low:.1f} to {ci_high:.1f})".format(
-            **{k: x * 1000 for k, x in improvement(ref, loss).items()})
-        for name, loss in losses.items()
-    ]))
+    out = pl.DataFrame(rows).with_columns(
+        pl.Series(
+            "vs_2021+_x1000",
+            [
+                "—"
+                if name == "2021+"
+                else "{improvement:.1f} ({ci_low:.1f} to {ci_high:.1f})".format(
+                    **{k: x * 1000 for k, x in improvement(ref, loss).items()}
+                )
+                for name, loss in losses.items()
+            ],
+        )
+    )
     return out, params
 
 
@@ -131,14 +158,20 @@ def match_probabilities() -> pl.DataFrame:
     blitz = fast_pairing(fit_fast(fast_games("blitz", FAST_MIN)), g, s, "blitz")
     rows = []
     for v in VARIANTS:
-        model = fit_classical(train_set(v, 2026), edge=v.edge, weight="weight" if v.half_life else None)
+        model = fit_classical(
+            train_set(v, 2026), edge=v.edge, weight="weight" if v.half_life else None
+        )
         pair = classical_pairing(model, g, s)
         res = match(pair, rapid, blitz)
-        rows.append({
-            "variant": v.name, "classical_draw_rate": round((pair.white.draw + pair.black.draw) / 2, 3),
-            "gukesh_expected_points": round(res["expected_classical_points_a"], 2),
-            "p_7_7": round(res["tied_after_classical"], 3), "gukesh_wins": round(res["a_wins"], 4),
-        })
+        rows.append(
+            {
+                "variant": v.name,
+                "classical_draw_rate": round((pair.white.draw + pair.black.draw) / 2, 3),
+                "gukesh_expected_points": round(res["expected_classical_points_a"], 2),
+                "p_7_7": round(res["tied_after_classical"], 3),
+                "gukesh_wins": round(res["a_wins"], 4),
+            }
+        )
         print(f"  match {v.name}", file=sys.stderr)
     return pl.DataFrame(rows)
 
@@ -146,12 +179,16 @@ def match_probabilities() -> pl.DataFrame:
 def main() -> None:
     configure_tables()
     print("# COVID era: does the post-freeze rating lag distort the model?\n")
-    print("FIDE-rated play largely stopped from about April to September 2020. Juniors kept improving "
-          "(online), so their ratings lagged their strength when play resumed.\n")
+    print(
+        "FIDE-rated play largely stopped from about April to September 2020. Juniors kept improving "
+        "(online), so their ratings lagged their strength when play resumed.\n"
+    )
 
     print("## 1. Score above FIDE expectation, by age (percentage points per game)\n")
-    print("Positive = scores more than the rating predicts. Expectation from a model fitted on 2015 games, "
-          "so compare across time rather than reading the levels.\n")
+    print(
+        "Positive = scores more than the rating predicts. Expectation from a model fitted on 2015 games, "
+        "so compare across time rather than reading the levels.\n"
+    )
     for label, rating in (("Players rated 2000+", 2000), ("Players rated 2500+", 2500)):
         print(f"### {label}\n")
         print(junior_residuals(rating))
@@ -159,9 +196,11 @@ def main() -> None:
 
     lo, hi = CATCHUP_YEARS
     print(f"## 2. Model variants: train through {TRAIN_TO}, test on elite {TEST_FROM}-26 games\n")
-    print(f"Catch-up term = age gap for games in {lo}-{hi}, 0 otherwise (0 for the 2026 match). "
-          "Coefficients are per standard deviation of the feature. "
-          "Comparison column: log-loss improvement over plain 2021+, x1000, paired 95% interval.\n")
+    print(
+        f"Catch-up term = age gap for games in {lo}-{hi}, 0 otherwise (0 for the 2026 match). "
+        "Coefficients are per standard deviation of the feature. "
+        "Comparison column: log-loss improvement over plain 2021+, x1000, paired 95% interval.\n"
+    )
     test = classical_games(first_year=TEST_FROM)
     print(f"Test games: {test.height}\n")
     table, _ = compare(test)

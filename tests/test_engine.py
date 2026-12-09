@@ -35,11 +35,27 @@ def test_game_measures_attributes_moves_to_the_right_side() -> None:
 
 @pytest.mark.skipif(shutil.which("stockfish") is None, reason="stockfish not installed")
 def test_run_finds_mate(tmp_path) -> None:
-    run(pl.DataFrame({"game_id": [7], "movetext": [SCHOLAR]}, schema={"game_id": pl.UInt32, "movetext": pl.Utf8}),
-        workers=1, nodes=2_000, directory=tmp_path, start_ply=4)
+    run(
+        pl.DataFrame(
+            {"game_id": [7], "movetext": [SCHOLAR]},
+            schema={"game_id": pl.UInt32, "movetext": pl.Utf8},
+        ),
+        workers=1,
+        nodes=2_000,
+        directory=tmp_path,
+        start_ply=4,
+    )
     evals = pl.read_parquet(tmp_path / "evals-00000.parquet")["evals"][0].to_list()
     assert len(evals) == 4
     assert evals[-2] > 5_000  # after 3...Nf6 White has mate in 1
-    run(pl.DataFrame({"game_id": [7], "movetext": [SCHOLAR]}, schema={"game_id": pl.UInt32, "movetext": pl.Utf8}),
-        workers=1, nodes=2_000, directory=tmp_path, start_ply=4)  # resume: nothing new
+    run(
+        pl.DataFrame(
+            {"game_id": [7], "movetext": [SCHOLAR]},
+            schema={"game_id": pl.UInt32, "movetext": pl.Utf8},
+        ),
+        workers=1,
+        nodes=2_000,
+        directory=tmp_path,
+        start_ply=4,
+    )  # resume: nothing new
     assert len(list(tmp_path.glob("evals-*.parquet"))) == 1

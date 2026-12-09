@@ -58,7 +58,10 @@ def parse_fixed_width(text: str) -> pl.DataFrame:
     spans = column_spans(lines[0])
     rows = pl.DataFrame({"line": [ln for ln in lines[1:] if ln.strip()]})
     return rows.select(
-        pl.col("line").str.slice(start, None if end is None else end - start).str.strip_chars().alias(label)
+        pl.col("line")
+        .str.slice(start, None if end is None else end - start)
+        .str.strip_chars()
+        .alias(label)
         for label, (start, end) in spans.items()
     )
 
@@ -80,17 +83,14 @@ def monthly_ratings(text: str, list_type: str, month: date) -> pl.DataFrame:
     """One monthly list -> (fide_id, month, list, rating, games, k) for rated players."""
     df = parse_fixed_width(text)
     rating_col = next(c for c in df.columns if MONTH_COL_RE.match(c))
-    return (
-        df.select(
-            _int("ID Number", pl.Int64).alias("fide_id"),
-            pl.lit(month).alias("month"),
-            pl.lit(list_type).cast(pl.Categorical).alias("list"),
-            _int(rating_col, pl.Int16).alias("rating"),
-            _int("Gms", pl.Int16).alias("games"),
-            _int("K", pl.Int8).alias("k"),
-        )
-        .filter(pl.col("fide_id").is_not_null() & (pl.col("rating") > 0))
-    )
+    return df.select(
+        _int("ID Number", pl.Int64).alias("fide_id"),
+        pl.lit(month).alias("month"),
+        pl.lit(list_type).cast(pl.Categorical).alias("list"),
+        _int(rating_col, pl.Int16).alias("rating"),
+        _int("Gms", pl.Int16).alias("games"),
+        _int("K", pl.Int8).alias("k"),
+    ).filter(pl.col("fide_id").is_not_null() & (pl.col("rating") > 0))
 
 
 def players_snapshot(text: str) -> pl.DataFrame:
@@ -131,7 +131,9 @@ def build_monthly(raw: Path, out: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("what", choices=["monthly", "players"])
     a = ap.parse_args()
     if a.what == "monthly":

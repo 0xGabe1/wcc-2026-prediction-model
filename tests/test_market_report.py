@@ -4,8 +4,14 @@ from models.wcc_match.market_report import fills, gukesh_book, positions
 
 
 def holder(wallet: str, outcome: int, amount: float, cost: float = 0.0) -> dict:
-    return {"proxy_wallet": wallet, "name": wallet, "pseudonym": None, "outcome_index": outcome,
-            "amount": amount, "entry_cost_usdc": cost}
+    return {
+        "proxy_wallet": wallet,
+        "name": wallet,
+        "pseudonym": None,
+        "outcome_index": outcome,
+        "amount": amount,
+        "entry_cost_usdc": cost,
+    }
 
 
 def test_positions_combine_both_markets() -> None:
@@ -21,17 +27,38 @@ def test_positions_combine_both_markets() -> None:
 
 
 def test_fill_direction() -> None:
-    t = {"proxy_wallet": "w", "name": "w", "size": 10.0, "price": 0.7, "timestamp": 0, "transaction_hash": "x"}
-    df = fills({
-        "gukesh": [{**t, "side": "SELL", "outcome_index": 0}],  # selling Gukesh Yes: less Gukesh exposure
-        "sindarov": [{**t, "side": "BUY", "outcome_index": 1}],  # buying Sindarov No: more Gukesh exposure
-    })
+    t = {
+        "proxy_wallet": "w",
+        "name": "w",
+        "size": 10.0,
+        "price": 0.7,
+        "timestamp": 0,
+        "transaction_hash": "x",
+    }
+    df = fills(
+        {
+            "gukesh": [
+                {**t, "side": "SELL", "outcome_index": 0}
+            ],  # selling Gukesh Yes: less Gukesh exposure
+            "sindarov": [
+                {**t, "side": "BUY", "outcome_index": 1}
+            ],  # buying Sindarov No: more Gukesh exposure
+        }
+    )
     assert df["gukesh_flow"].to_list() == [-10.0, 10.0]
 
 
 def test_sindarov_book_maps_to_gukesh_prices() -> None:
-    books = {"gukesh": {"bids": [{"price": "0.24", "size": "10"}], "asks": [{"price": "0.26", "size": "5"}]},
-             "sindarov": {"bids": [{"price": "0.75", "size": "20"}], "asks": [{"price": "0.77", "size": "7"}]}}
+    books = {
+        "gukesh": {
+            "bids": [{"price": "0.24", "size": "10"}],
+            "asks": [{"price": "0.26", "size": "5"}],
+        },
+        "sindarov": {
+            "bids": [{"price": "0.75", "size": "20"}],
+            "asks": [{"price": "0.77", "size": "7"}],
+        },
+    }
     rows = {(r["side"], r["price"], r["via"]) for r in gukesh_book(books).iter_rows(named=True)}
     assert ("ask", 0.25, "Sindarov Yes") in rows  # a Sindarov bid at 0.75 = selling Gukesh at 0.25
     assert ("bid", 0.23, "Sindarov Yes") in rows

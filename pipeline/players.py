@@ -23,20 +23,28 @@ SOURCE_RANK = {"label": 5, "tag": 4, "keyword": 3, "per_day": 2, "elo_tag": 1}
 
 def normalise_name(col: str) -> pl.Expr:
     return (
-        pl.col(col).fill_null("").str.normalize("NFKD").str.replace_all(r"\p{M}", "")
-        .str.to_lowercase().str.replace_all(r"[^a-z0-9, ]", " ")
-        .str.replace_all(r"\s+", " ").str.strip_chars()
+        pl.col(col)
+        .fill_null("")
+        .str.normalize("NFKD")
+        .str.replace_all(r"\p{M}", "")
+        .str.to_lowercase()
+        .str.replace_all(r"[^a-z0-9, ]", " ")
+        .str.replace_all(r"\s+", " ")
+        .str.strip_chars()
     )
 
 
 def name_to_fide(lf: pl.LazyFrame, min_share: float = 0.9) -> pl.LazyFrame:
     """name -> fide_id, from games where the name appears with an ID."""
-    pairs = pl.concat([
-        lf.select(pl.col("White").alias("name"), pl.col("WhiteFideId").alias("fide_id")),
-        lf.select(pl.col("Black").alias("name"), pl.col("BlackFideId").alias("fide_id")),
-    ]).filter(pl.col("fide_id").is_not_null() & pl.col("name").is_not_null())
+    pairs = pl.concat(
+        [
+            lf.select(pl.col("White").alias("name"), pl.col("WhiteFideId").alias("fide_id")),
+            lf.select(pl.col("Black").alias("name"), pl.col("BlackFideId").alias("fide_id")),
+        ]
+    ).filter(pl.col("fide_id").is_not_null() & pl.col("name").is_not_null())
     return (
-        pairs.group_by("name", "fide_id").len()
+        pairs.group_by("name", "fide_id")
+        .len()
         .with_columns((pl.col("len") / pl.col("len").sum().over("name")).alias("share"))
         .filter(pl.col("share") >= min_share)
         .select("name", "fide_id")
@@ -47,11 +55,17 @@ def add_player_ids(lf: pl.LazyFrame, name_map: pl.LazyFrame) -> pl.LazyFrame:
     """Add white_id and black_id."""
     for side in ("White", "Black"):
         mapped = name_map.rename({"name": side, "fide_id": f"_{side}_mapped"})
-        lf = lf.join(mapped, on=side, how="left", maintain_order="left").with_columns(
-            pl.coalesce(
-                pl.col(f"{side}FideId"), pl.col(f"_{side}_mapped"), pl.lit("n:") + normalise_name(side)
-            ).alias(f"{side.lower()}_id")
-        ).drop(f"_{side}_mapped")
+        lf = (
+            lf.join(mapped, on=side, how="left", maintain_order="left")
+            .with_columns(
+                pl.coalesce(
+                    pl.col(f"{side}FideId"),
+                    pl.col(f"_{side}_mapped"),
+                    pl.lit("n:") + normalise_name(side),
+                ).alias(f"{side.lower()}_id")
+            )
+            .drop(f"_{side}_mapped")
+        )
     return lf
 
 
@@ -78,21 +92,48 @@ def resolve_by_rating(
     fide_players: fide_id (str), name.   standard: fide_id (str), month (date), rating.
     Needs game_id, White/Black, WhiteElo/BlackElo, year, month, white_id/black_id.
     """
-    sides = pl.concat([
-        lf.select("game_id", pl.lit("white").alias("side"), pl.col("White").alias("name"),
-                  pl.col("WhiteElo").cast(pl.Int32).alias("elo"), pl.col("white_id").alias("pid"), "year", "month"),
-        lf.select("game_id", pl.lit("black").alias("side"), pl.col("Black").alias("name"),
-                  pl.col("BlackElo").cast(pl.Int32).alias("elo"), pl.col("black_id").alias("pid"), "year", "month"),
-    ]).filter(
-        pl.col("pid").str.starts_with("n:") & pl.col("elo").is_not_null() & pl.col("month").is_not_null()
-    ).with_columns(pl.date(pl.col("year"), pl.col("month"), 1).alias("m"))
+    sides = (
+        pl.concat(
+            [
+                lf.select(
+                    "game_id",
+                    pl.lit("white").alias("side"),
+                    pl.col("White").alias("name"),
+                    pl.col("WhiteElo").cast(pl.Int32).alias("elo"),
+                    pl.col("white_id").alias("pid"),
+                    "year",
+                    "month",
+                ),
+                lf.select(
+                    "game_id",
+                    pl.lit("black").alias("side"),
+                    pl.col("Black").alias("name"),
+                    pl.col("BlackElo").cast(pl.Int32).alias("elo"),
+                    pl.col("black_id").alias("pid"),
+                    "year",
+                    "month",
+                ),
+            ]
+        )
+        .filter(
+            pl.col("pid").str.starts_with("n:")
+            & pl.col("elo").is_not_null()
+            & pl.col("month").is_not_null()
+        )
+        .with_columns(pl.date(pl.col("year"), pl.col("month"), 1).alias("m"))
+    )
 
-    fide_keys = fide_players.select("fide_id", name_keys("name", with_surname=True).alias("key")).explode("key")
+    fide_keys = fide_players.select(
+        "fide_id", name_keys("name", with_surname=True).alias("key")
+    ).explode("key")
     candidates = (
-        sides.select("name").unique()
-        .with_columns(name_keys("name", with_surname=False).alias("key")).explode("key")
+        sides.select("name")
+        .unique()
+        .with_columns(name_keys("name", with_surname=False).alias("key"))
+        .explode("key")
         .join(fide_keys, on="key")
-        .select("name", "fide_id").unique()
+        .select("name", "fide_id")
+        .unique()
     )
     lists = pl.concat([standard, standard.with_columns(pl.col("month").dt.offset_by("1mo"))])
     resolved = (
@@ -105,20 +146,23 @@ def resolve_by_rating(
         .select("game_id", "side", pl.col("ids").list.first().alias("fide_id"))
     )
     for side in ("white", "black"):
-        hit = resolved.filter(pl.col("side") == side).select("game_id", pl.col("fide_id").alias(f"_{side}"))
-        lf = lf.join(hit, on="game_id", how="left", maintain_order="left").with_columns(
-            pl.coalesce(f"_{side}", f"{side}_id").alias(f"{side}_id")
-        ).drop(f"_{side}")
+        hit = resolved.filter(pl.col("side") == side).select(
+            "game_id", pl.col("fide_id").alias(f"_{side}")
+        )
+        lf = (
+            lf.join(hit, on="game_id", how="left", maintain_order="left")
+            .with_columns(pl.coalesce(f"_{side}", f"{side}_id").alias(f"{side}_id"))
+            .drop(f"_{side}")
+        )
     return lf
 
 
 def dedupe(lf: pl.LazyFrame) -> pl.LazyFrame:
     """Drop cross-event copies and exact repeats of the same game. Needs white_id/black_id."""
     key = ["year", "white_id", "black_id", "Result", "n_moves"]
-    quality = (
-        pl.col("tc_source").replace_strict(SOURCE_RANK, default=0, return_dtype=pl.Int8) * 10
-        + pl.col("date").is_not_null().cast(pl.Int8)
-    )
+    quality = pl.col("tc_source").replace_strict(
+        SOURCE_RANK, default=0, return_dtype=pl.Int8
+    ) * 10 + pl.col("date").is_not_null().cast(pl.Int8)
     best_event = (
         lf.group_by(*key, "event_key")
         .agg(quality.max().alias("q"))

@@ -70,7 +70,9 @@ def sudden_death(p: Pairing, a_white_first: bool, max_games: int = 200) -> float
         g = p.white if (i % 2 == 0) == a_white_first else p.black
         total += still_level * g.win
         still_level *= g.draw
-    return total + still_level / 2.0  # never decisive (only if a draw is certain): call it a coin flip
+    return (
+        total + still_level / 2.0
+    )  # never decisive (only if a draw is certain): call it a coin flip
 
 
 def tiebreak(rapid: Pairing, blitz: Pairing) -> float:
@@ -88,8 +90,14 @@ def tiebreak(rapid: Pairing, blitz: Pairing) -> float:
 
 
 def match_from(
-    classical: Pairing, rapid: Pairing, blitz: Pairing, a_points: float, white_left: int, black_left: int,
-    n_games: int = 14, tb: float | None = None,
+    classical: Pairing,
+    rapid: Pairing,
+    blitz: Pairing,
+    a_points: float,
+    white_left: int,
+    black_left: int,
+    n_games: int = 14,
+    tb: float | None = None,
 ) -> dict[str, float]:
     """Match probabilities from a live score: A has a_points, with white_left / black_left classical games to play.
 
@@ -112,6 +120,8 @@ def match_from(
     }
 
 
-def match(classical: Pairing, rapid: Pairing, blitz: Pairing, n_games: int = 14) -> dict[str, float]:
+def match(
+    classical: Pairing, rapid: Pairing, blitz: Pairing, n_games: int = 14
+) -> dict[str, float]:
     """P(A wins the match), split into classical win / tie-break win, plus the 7-7 chance."""
     return match_from(classical, rapid, blitz, 0.0, n_games // 2, n_games // 2, n_games)

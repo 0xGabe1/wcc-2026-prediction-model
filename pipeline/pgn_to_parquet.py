@@ -25,10 +25,27 @@ from pathlib import Path
 import polars as pl
 
 TAGS = [
-    "Event", "Site", "Date", "Round", "White", "Black", "Result",
-    "WhiteElo", "BlackElo", "WhiteTitle", "BlackTitle",
-    "WhiteFideId", "BlackFideId", "ECO", "Opening", "Variation",
-    "TimeControl", "EventDate", "PlyCount", "Source", "Variant",
+    "Event",
+    "Site",
+    "Date",
+    "Round",
+    "White",
+    "Black",
+    "Result",
+    "WhiteElo",
+    "BlackElo",
+    "WhiteTitle",
+    "BlackTitle",
+    "WhiteFideId",
+    "BlackFideId",
+    "ECO",
+    "Opening",
+    "Variation",
+    "TimeControl",
+    "EventDate",
+    "PlyCount",
+    "Source",
+    "Variant",
 ]
 TAG_SET = set(TAGS)
 TAG_RE = re.compile(r'^\[(\w+)\s+"(.*)"\]\s*$')
@@ -126,9 +143,11 @@ def load(path: Path) -> pl.LazyFrame:
     event = pl.col("Event").fill_null("").str.to_lowercase()
     return lf.with_columns(
         # White-perspective score
-        pl.col("Result").replace_strict(
+        pl.col("Result")
+        .replace_strict(
             {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}, default=None, return_dtype=pl.Float32
-        ).alias("score"),
+        )
+        .alias("score"),
         (pl.col("WhiteElo") - pl.col("BlackElo")).alias("elo_diff"),
         ((pl.col("WhiteElo") + pl.col("BlackElo")) / 2).alias("avg_elo"),
         # heuristic online flag (Lichess Elite games etc.)
@@ -155,101 +174,154 @@ def explore(path: Path, otb_only: bool, min_elo: int | None) -> None:
     pl.Config.set_fmt_str_lengths(50)
 
     section("Overview")
-    print(lf.select(
-        pl.len().alias("games"),
-        pl.col("White").n_unique().alias("white_players"),
-        pl.col("Event").n_unique().alias("events"),
-        pl.col("year").min().alias("min_year"),
-        pl.col("year").max().alias("max_year"),
-        pl.col("is_online").mean().alias("online_share"),
-    ).collect())
+    print(
+        lf.select(
+            pl.len().alias("games"),
+            pl.col("White").n_unique().alias("white_players"),
+            pl.col("Event").n_unique().alias("events"),
+            pl.col("year").min().alias("min_year"),
+            pl.col("year").max().alias("max_year"),
+            pl.col("is_online").mean().alias("online_share"),
+        ).collect()
+    )
 
     section("Null / missing rate per column")
     cols = [c for c in TAGS if c in lf.collect_schema().names()]
-    print(lf.select(
-        [(pl.col(c).is_null() | (pl.col(c).cast(pl.Utf8) == "?")).mean().alias(c) for c in cols]
-    ).collect().transpose(include_header=True, header_name="tag", column_names=["missing"])
-      .sort("missing", descending=True))
+    print(
+        lf.select(
+            [(pl.col(c).is_null() | (pl.col(c).cast(pl.Utf8) == "?")).mean().alias(c) for c in cols]
+        )
+        .collect()
+        .transpose(include_header=True, header_name="tag", column_names=["missing"])
+        .sort("missing", descending=True)
+    )
 
     section("Games by Source tag")
     print(lf.group_by("Source").len().sort("len", descending=True).collect())
 
     section("Result distribution")
-    print(lf.group_by("Result").len().with_columns(
-        (pl.col("len") / pl.col("len").sum()).round(4).alias("share")
-    ).sort("len", descending=True).collect())
+    print(
+        lf.group_by("Result")
+        .len()
+        .with_columns((pl.col("len") / pl.col("len").sum()).round(4).alias("share"))
+        .sort("len", descending=True)
+        .collect()
+    )
 
     section("Games, rated share & draw rate by decade")
-    print(lf.filter(pl.col("year").is_between(1800, 2100)).group_by(
-        (pl.col("year") // 10 * 10).alias("decade")
-    ).agg(
-        pl.len().alias("games"),
-        pl.col("WhiteElo").is_not_null().mean().round(3).alias("rated_share"),
-        (pl.col("score") == 0.5).mean().round(3).alias("draw_rate"),
-        pl.col("score").mean().round(3).alias("white_score"),
-    ).sort("decade").collect())
+    print(
+        lf.filter(pl.col("year").is_between(1800, 2100))
+        .group_by((pl.col("year") // 10 * 10).alias("decade"))
+        .agg(
+            pl.len().alias("games"),
+            pl.col("WhiteElo").is_not_null().mean().round(3).alias("rated_share"),
+            (pl.col("score") == 0.5).mean().round(3).alias("draw_rate"),
+            pl.col("score").mean().round(3).alias("white_score"),
+        )
+        .sort("decade")
+        .collect()
+    )
 
-    rated = lf.filter(pl.col("WhiteElo").is_not_null() & pl.col("BlackElo").is_not_null()
-                      & pl.col("score").is_not_null())
+    rated = lf.filter(
+        pl.col("WhiteElo").is_not_null()
+        & pl.col("BlackElo").is_not_null()
+        & pl.col("score").is_not_null()
+    )
 
     section("Draw rate & White score by average Elo (rated games)")
-    print(rated.group_by((pl.col("avg_elo") // 100 * 100).cast(pl.Int32).alias("avg_elo_bucket"))
+    print(
+        rated.group_by((pl.col("avg_elo") // 100 * 100).cast(pl.Int32).alias("avg_elo_bucket"))
         .agg(
             pl.len().alias("games"),
             (pl.col("score") == 1).mean().round(3).alias("white_win"),
             (pl.col("score") == 0.5).mean().round(3).alias("draw"),
             (pl.col("score") == 0).mean().round(3).alias("black_win"),
             pl.col("score").mean().round(3).alias("white_score"),
-        ).filter(pl.col("games") >= 500).sort("avg_elo_bucket").collect())
+        )
+        .filter(pl.col("games") >= 500)
+        .sort("avg_elo_bucket")
+        .collect()
+    )
 
     section("Calibration: actual White score vs Elo expected score, by Elo diff")
-    print(rated.filter(pl.col("elo_diff").abs() <= 600)
+    print(
+        rated.filter(pl.col("elo_diff").abs() <= 600)
         .group_by((pl.col("elo_diff") // 50 * 50).cast(pl.Int32).alias("diff_bucket"))
         .agg(
             pl.len().alias("games"),
             pl.col("score").mean().round(3).alias("actual"),
             (1 / (1 + 10 ** (-pl.col("elo_diff") / 400))).mean().round(3).alias("elo_expected"),
             (pl.col("score") == 0.5).mean().round(3).alias("draw"),
-        ).with_columns((pl.col("actual") - pl.col("elo_expected")).round(3).alias("resid"))
-        .sort("diff_bucket").collect())
+        )
+        .with_columns((pl.col("actual") - pl.col("elo_expected")).round(3).alias("resid"))
+        .sort("diff_bucket")
+        .collect()
+    )
 
     section("Game length (full moves)")
-    print(lf.select(
-        pl.col("n_moves").mean().round(1).alias("mean"),
-        *[pl.col("n_moves").quantile(q).alias(f"p{int(q * 100)}") for q in (0.05, 0.25, 0.5, 0.75, 0.95)],
-        (pl.col("n_moves") <= 20).mean().round(3).alias("share_<=20_moves"),
-    ).collect())
+    print(
+        lf.select(
+            pl.col("n_moves").mean().round(1).alias("mean"),
+            *[
+                pl.col("n_moves").quantile(q).alias(f"p{int(q * 100)}")
+                for q in (0.05, 0.25, 0.5, 0.75, 0.95)
+            ],
+            (pl.col("n_moves") <= 20).mean().round(3).alias("share_<=20_moves"),
+        ).collect()
+    )
 
     section("Top ECO codes")
-    print(lf.group_by("ECO").agg(
-        pl.len().alias("games"),
-        (pl.col("score") == 0.5).mean().round(3).alias("draw"),
-        pl.col("score").mean().round(3).alias("white_score"),
-    ).sort("games", descending=True).head(20).collect())
+    print(
+        lf.group_by("ECO")
+        .agg(
+            pl.len().alias("games"),
+            (pl.col("score") == 0.5).mean().round(3).alias("draw"),
+            pl.col("score").mean().round(3).alias("white_score"),
+        )
+        .sort("games", descending=True)
+        .head(20)
+        .collect()
+    )
 
     section("Most active players")
-    players = pl.concat([
-        lf.select(pl.col("White").alias("player"), pl.col("WhiteElo").alias("elo"), "year"),
-        lf.select(pl.col("Black").alias("player"), pl.col("BlackElo").alias("elo"), "year"),
-    ])
-    print(players.group_by("player").agg(
-        pl.len().alias("games"),
-        pl.col("elo").max().alias("peak_elo"),
-        pl.col("year").min().alias("first"),
-        pl.col("year").max().alias("last"),
-    ).sort("games", descending=True).head(25).collect())
+    players = pl.concat(
+        [
+            lf.select(pl.col("White").alias("player"), pl.col("WhiteElo").alias("elo"), "year"),
+            lf.select(pl.col("Black").alias("player"), pl.col("BlackElo").alias("elo"), "year"),
+        ]
+    )
+    print(
+        players.group_by("player")
+        .agg(
+            pl.len().alias("games"),
+            pl.col("elo").max().alias("peak_elo"),
+            pl.col("year").min().alias("first"),
+            pl.col("year").max().alias("last"),
+        )
+        .sort("games", descending=True)
+        .head(25)
+        .collect()
+    )
 
     section("Largest events (by games)")
     print(lf.group_by("Event", "year").len().sort("len", descending=True).head(20).collect())
 
     section("Recent coverage: games per month, last 24 months")
-    print(lf.filter(pl.col("year").is_not_null() & pl.col("month").is_not_null())
-        .group_by("year", "month").len().sort("year", "month").tail(24).collect())
+    print(
+        lf.filter(pl.col("year").is_not_null() & pl.col("month").is_not_null())
+        .group_by("year", "month")
+        .len()
+        .sort("year", "month")
+        .tail(24)
+        .collect()
+    )
 
 
 # --------------------------------------------------------------------------- #
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("build", help="parse PGN -> Parquet")

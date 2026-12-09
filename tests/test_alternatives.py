@@ -43,10 +43,15 @@ def test_weights_act_like_repeated_rows() -> None:
 def test_fitted_models_return_probabilities() -> None:
     rng = np.random.default_rng(3)
     n = 600
-    df = pl.DataFrame({
-        "a": rng.normal(size=n), "b": rng.normal(size=n),
-        "score": rng.choice([0.0, 0.5, 1.0], size=n),
-    }).with_columns(pl.when(pl.int_range(pl.len()) % 7 == 0).then(None).otherwise(pl.col("b")).alias("b"))
+    df = pl.DataFrame(
+        {
+            "a": rng.normal(size=n),
+            "b": rng.normal(size=n),
+            "score": rng.choice([0.0, 0.5, 1.0], size=n),
+        }
+    ).with_columns(
+        pl.when(pl.int_range(pl.len()) % 7 == 0).then(None).otherwise(pl.col("b")).alias("b")
+    )
     mn = fit_multinomial(df, ["a", "b"]).predict(df)
     gb, _ = fit_lgb(df, ["a", "b"], {"num_leaves": 4, "min_data_in_leaf": 20}, 20)
     for p in (mn, gb.predict(df)):

@@ -54,7 +54,9 @@ def paged(path: str, params: dict, limit: int = 1000) -> list[dict]:
     """Walk a v2 cursor-paginated endpoint, re-sending the filters on every page."""
     rows, cursor = [], None
     while True:
-        page = get(f"{DATA}{path}", {**params, "limit": limit, **({"cursor": cursor} if cursor else {})})
+        page = get(
+            f"{DATA}{path}", {**params, "limit": limit, **({"cursor": cursor} if cursor else {})}
+        )
         rows.extend(page["data"])
         cursor = (page.get("pagination") or {}).get("next_cursor")
         if not cursor:
@@ -80,7 +82,10 @@ def top_wallets(holders: list[dict], fills: list[dict], n: int = TOP_USERS) -> s
     traded: dict[str, float] = {}
     for f in fills:
         traded[f["proxy_wallet"]] = traded.get(f["proxy_wallet"], 0.0) + f["size"] * f["price"]
-    top = sorted(held, key=held.get, reverse=True)[:n] + sorted(traded, key=traded.get, reverse=True)[:n]
+    top = (
+        sorted(held, key=held.get, reverse=True)[:n]
+        + sorted(traded, key=traded.get, reverse=True)[:n]
+    )
     return set(top)
 
 
@@ -94,15 +99,22 @@ def snapshot() -> Path:
     for who, m in markets(event).items():
         cond, yes = m["conditionId"], json.loads(m["clobTokenIds"])[0]
         files = {
-            "holders": paged("/holders", {"condition": cond, "include_pnl": "true"}, limit=100),  # max with P&L
+            "holders": paged(
+                "/holders", {"condition": cond, "include_pnl": "true"}, limit=100
+            ),  # max with P&L
             "trades": paged("/trades", {"condition": cond, "taker_only": "false"}),
             "taker": paged("/trades", {"condition": cond, "taker_only": "true"}),
             "book": get(f"{CLOB}/book", {"token_id": yes}),
-            "history": get(f"{CLOB}/prices-history", {"market": yes, "interval": "max", "fidelity": 720}),
+            "history": get(
+                f"{CLOB}/prices-history", {"market": yes, "interval": "max", "fidelity": 720}
+            ),
         }
         for name, data in files.items():
             (folder / f"{name}_{who.lower()}.json").write_text(json.dumps(data))
-        print(f"{who}: {len(files['trades'])} fills, {len(files['taker'])} taker fills", file=sys.stderr)
+        print(
+            f"{who}: {len(files['trades'])} fills, {len(files['taker'])} taker fills",
+            file=sys.stderr,
+        )
         wallets |= top_wallets(files["holders"], files["trades"])
     users = {}
     for w in sorted(wallets):

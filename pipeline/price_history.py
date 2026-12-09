@@ -36,7 +36,10 @@ POLY_CHUNK = 7 * 86_400
 def kalshi_trades(ticker: str) -> list[dict]:
     rows, cursor = [], None
     while True:
-        page = get(f"{KALSHI}/markets/trades", {"ticker": ticker, "limit": 1000, **({"cursor": cursor} if cursor else {})})
+        page = get(
+            f"{KALSHI}/markets/trades",
+            {"ticker": ticker, "limit": 1000, **({"cursor": cursor} if cursor else {})},
+        )
         rows.extend(page["trades"])
         cursor = page.get("cursor")
         if not cursor or not page["trades"]:
@@ -51,8 +54,10 @@ def chunks(start: int, end: int, size: int) -> list[tuple[int, int]]:
 def kalshi_minutes(ticker: str, start: int, end: int) -> list[dict]:
     rows = []
     for a, b in chunks(start, end, KALSHI_CHUNK):
-        rows += get(f"{KALSHI}/series/{KALSHI_SERIES}/markets/{ticker}/candlesticks",
-                    {"start_ts": a, "end_ts": b, "period_interval": 1})["candlesticks"]
+        rows += get(
+            f"{KALSHI}/series/{KALSHI_SERIES}/markets/{ticker}/candlesticks",
+            {"start_ts": a, "end_ts": b, "period_interval": 1},
+        )["candlesticks"]
         time.sleep(0.2)
     return rows
 
@@ -60,7 +65,9 @@ def kalshi_minutes(ticker: str, start: int, end: int) -> list[dict]:
 def poly_minutes(token: str, start: int, end: int) -> list[dict]:
     rows = []
     for a, b in chunks(start, end, POLY_CHUNK):
-        rows += get(f"{CLOB}/prices-history", {"market": token, "startTs": a, "endTs": b, "fidelity": 1})["history"]
+        rows += get(
+            f"{CLOB}/prices-history", {"market": token, "startTs": a, "endTs": b, "fidelity": 1}
+        )["history"]
         time.sleep(0.2)
     return rows
 
@@ -77,7 +84,9 @@ def snapshot() -> Path:
         files[f"kalshi_1m_{who}"] = kalshi_minutes(ticker, FROM_TS, now)
     event = get(f"{GAMMA}/events", {"slug": EVENT_SLUG})[0]
     for who, m in markets(event).items():
-        files[f"poly_1m_{who.lower()}"] = poly_minutes(json.loads(m["clobTokenIds"])[0], FROM_TS, now)
+        files[f"poly_1m_{who.lower()}"] = poly_minutes(
+            json.loads(m["clobTokenIds"])[0], FROM_TS, now
+        )
     for name, data in files.items():
         (folder / f"{name}.json").write_text(json.dumps(data))
         if isinstance(data, list):

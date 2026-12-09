@@ -63,26 +63,35 @@ class ClassicalModel:
 
 
 def classical_games(min_rating: int = ELITE, first_year: int = FIRST_YEAR) -> pl.DataFrame:
-    return add_era(pl.read_parquet(pf.OUT).filter(
-        (pl.col("white_standard") >= min_rating) & (pl.col("black_standard") >= min_rating)
-        & (pl.col("year") >= first_year)
-    ))
+    return add_era(
+        pl.read_parquet(pf.OUT).filter(
+            (pl.col("white_standard") >= min_rating)
+            & (pl.col("black_standard") >= min_rating)
+            & (pl.col("year") >= first_year)
+        )
+    )
 
 
 def add_era(df: pl.DataFrame) -> pl.DataFrame:
     """Age gap again, but only for games in the post-COVID catch-up years (0 otherwise)."""
     catchup = pl.col("year").is_between(*CATCHUP_YEARS)
-    return df.with_columns(pl.when(catchup).then(pl.col("edge_age")).otherwise(0.0).alias(AGE_CATCHUP))
+    return df.with_columns(
+        pl.when(catchup).then(pl.col("edge_age")).otherwise(0.0).alias(AGE_CATCHUP)
+    )
 
 
 def recency_weights(df: pl.DataFrame, half_life_years: float) -> pl.DataFrame:
     """Weight 1 for the latest month in df, halving every half_life_years further back."""
     latest = df["period"].max()
-    return df.with_columns((0.5 ** ((latest - pl.col("period")) / (12.0 * half_life_years))).alias("weight"))
+    return df.with_columns(
+        (0.5 ** ((latest - pl.col("period")) / (12.0 * half_life_years))).alias("weight")
+    )
 
 
 def fit_classical(
-    train: pl.DataFrame, x0: list[float] | None = None, edge: list[str] | None = None,
+    train: pl.DataFrame,
+    x0: list[float] | None = None,
+    edge: list[str] | None = None,
     weight: str | None = None,
 ) -> ClassicalModel:
     edge = list(EDGE) if edge is None else edge
@@ -98,25 +107,39 @@ def fast_games(fmt: str, min_rating: int = ELITE) -> pl.DataFrame:
     """Rapid or blitz games with both players' FIDE rating on that list for the game's month."""
     games = (
         pl.scan_parquet(CLASSIFIED)
-        .filter((pl.col("format") == fmt) & (pl.col("year") >= FIRST_YEAR) & pl.col("month").is_not_null()
-                & pl.col("Result").is_in(["1-0", "0-1", "1/2-1/2"]))
+        .filter(
+            (pl.col("format") == fmt)
+            & (pl.col("year") >= FIRST_YEAR)
+            & pl.col("month").is_not_null()
+            & pl.col("Result").is_in(["1-0", "0-1", "1/2-1/2"])
+        )
         .select(
             "year",
             pl.date(pl.col("year"), pl.col("month"), 1).alias("m"),
             pl.col("WhiteFideId").cast(pl.Int64, strict=False).alias("w"),
             pl.col("BlackFideId").cast(pl.Int64, strict=False).alias("b"),
-            pl.col("Result").replace_strict({"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}, return_dtype=pl.Float64)
+            pl.col("Result")
+            .replace_strict({"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}, return_dtype=pl.Float64)
             .alias("score"),
         )
     )
-    lists = pl.scan_parquet(str(RATINGS / fmt / "*.parquet")).filter(pl.col("rating") >= min_rating).select(
-        "fide_id", "month", pl.col("rating").cast(pl.Float64)
+    lists = (
+        pl.scan_parquet(str(RATINGS / fmt / "*.parquet"))
+        .filter(pl.col("rating") >= min_rating)
+        .select("fide_id", "month", pl.col("rating").cast(pl.Float64))
     )
     return (
-        games.join(lists.rename({"rating": "wr"}), left_on=["w", "m"], right_on=["fide_id", "month"])
+        games.join(
+            lists.rename({"rating": "wr"}), left_on=["w", "m"], right_on=["fide_id", "month"]
+        )
         .join(lists.rename({"rating": "br"}), left_on=["b", "m"], right_on=["fide_id", "month"])
-        .with_columns((pl.col("wr") - pl.col("br")).alias("diff"), ((pl.col("wr") + pl.col("br")) / 2).alias("avg"))
-        .unique(["w", "b", "m", "score", "diff"], keep="first")  # crude duplicate guard across sources
+        .with_columns(
+            (pl.col("wr") - pl.col("br")).alias("diff"),
+            ((pl.col("wr") + pl.col("br")) / 2).alias("avg"),
+        )
+        .unique(
+            ["w", "b", "m", "score", "diff"], keep="first"
+        )  # crude duplicate guard across sources
         .collect()
     )
 
@@ -140,26 +163,39 @@ def finalist_inputs(match_month: date) -> dict[str, dict[str, float]]:
     """Per player: FIDE standard / rapid / blitz on the match-month list, age, draw tendency, idle months."""
     period = match_month.year * 12 + match_month.month - 1
     cum = player_history()
-    probe = pl.DataFrame({"white_id": [GUKESH], "black_id": [SINDAROV], "period": [period]},
-                         schema_overrides={"period": pl.Int32})
-    sides = pl.concat([pf.side_features(probe, cum, "white"), pf.side_features(probe, cum, "black")],
-                      how="horizontal").row(0, named=True)
+    probe = pl.DataFrame(
+        {"white_id": [GUKESH], "black_id": [SINDAROV], "period": [period]},
+        schema_overrides={"period": pl.Int32},
+    )
+    sides = pl.concat(
+        [pf.side_features(probe, cum, "white"), pf.side_features(probe, cum, "black")],
+        how="horizontal",
+    ).row(0, named=True)
     lists = {
         fmt: dict(
             pl.scan_parquet(str(RATINGS / fmt / f"{match_month:%Y-%m}.parquet"))
             .filter(pl.col("fide_id").is_in([int(GUKESH), int(SINDAROV)]))
-            .select(pl.col("fide_id").cast(pl.Utf8), pl.col("rating").cast(pl.Float64)).collect().iter_rows()
+            .select(pl.col("fide_id").cast(pl.Utf8), pl.col("rating").cast(pl.Float64))
+            .collect()
+            .iter_rows()
         )
         for fmt in ("standard", "rapid", "blitz")
     }
-    births = dict(pl.read_parquet(pf.FIDE_PLAYERS).filter(pl.col("fide_id").is_in([int(GUKESH), int(SINDAROV)]))
-                  .select(pl.col("fide_id").cast(pl.Utf8), "birth_year").iter_rows())
+    births = dict(
+        pl.read_parquet(pf.FIDE_PLAYERS)
+        .filter(pl.col("fide_id").is_in([int(GUKESH), int(SINDAROV)]))
+        .select(pl.col("fide_id").cast(pl.Utf8), "birth_year")
+        .iter_rows()
+    )
     out = {}
     for pid, side in ((GUKESH, "white"), (SINDAROV, "black")):
         out[pid] = {
-            "standard": lists["standard"][pid], "rapid": lists["rapid"][pid], "blitz": lists["blitz"][pid],
+            "standard": lists["standard"][pid],
+            "rapid": lists["rapid"][pid],
+            "blitz": lists["blitz"][pid],
             "age": float(match_month.year - births[pid]),
-            "draw_24m": sides[f"{side}_draw_24m"], "idle_months": float(sides[f"{side}_idle_months"]),
+            "draw_24m": sides[f"{side}_draw_24m"],
+            "idle_months": float(sides[f"{side}_idle_months"]),
             "form_12m": sides[f"{side}_form_12m"],
         }
     return out

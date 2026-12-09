@@ -61,7 +61,9 @@ def download(url: str, dest: Path, retries: int = 3) -> bool:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--start", default="2015-01", help="first month, YYYY-MM")
     ap.add_argument("--end", default="2026-11", help="last month, YYYY-MM")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
@@ -88,7 +90,10 @@ def main() -> None:
                 print(f"  {name}  MISSING", file=sys.stderr)
             time.sleep(a.delay)
 
-    print(f"Done: {fetched} downloaded, {skipped} already present, {len(missing)} missing", file=sys.stderr)
+    print(
+        f"Done: {fetched} downloaded, {skipped} already present, {len(missing)} missing",
+        file=sys.stderr,
+    )
     for name in missing:
         print(f"  missing: {name}", file=sys.stderr)
 
