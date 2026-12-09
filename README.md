@@ -83,3 +83,7 @@ which is never committed.
 This project was also a way to learn AI-assisted development: it was built with
 [Claude Code](https://claude.com/claude-code). [`CLAUDE.md`](CLAUDE.md) holds the project rules the agent
 worked under: correctness rules, conventions, and the commands it may run.
+
+## License
+
+[MIT](LICENSE). The code only: the source data keeps its own licences (Lichess broadcast data is CC BY-SA 4.0).
