@@ -14,6 +14,11 @@ game with `live`, record both order books, then study how each venue reacts to r
 - Live price: `uv run python -m models.wcc_match.live price --first-white gukesh --results "D W"`
   (run `live prepare` after a new FIDE list; results are W/D/L from Gukesh's side)
 - Order-book recorder (game days): `caffeinate -dims uv run python -m pipeline.live_recorder --every 20 --hours 7 --fair <p>`
+- Game day, three terminals (each found by game number; see each docstring):
+  `caffeinate -dims uv run python -m pipeline.live_engine --game 13` (clock, material and Maia-3 models after every move),
+  `caffeinate -dims uv run python -m pipeline.live_stream record --game 13 --hours 7` (game + match order books),
+  `uv run python -m pipeline.live_table --game 13 --watch 30` (→ `data/processed/live/g13_{models,market,joined}.parquet`).
+  Refit the material / Maia models with `uv run python -m features.live_models fit`.
 - Stream book + moves (game days): `caffeinate -dims uv run python -m pipeline.live_stream record --round <lichess round id> --hours 7`; afterwards `pipeline.live_stream report <log>` gives book reaction delays per move
 - Live trader, per-game markets (dry run unless `--live`; `touch STOP` to stop): `caffeinate -dims uv run python -m pipeline.live_trader --game <n> [--live --budget 100]`; needs `POLY_PRIVATE_KEY`, `POLY_SIGNATURE_TYPE`, `POLY_FUNDER` in `.env` for live
 - Per-game market history (all closed classical game markets: trades + taker prints): `uv run python -m pipeline.game_markets`; draw-level and overshoot tests: `uv run python -m models.wcc_match.market_bias` → `reports/15_market_bias.md`

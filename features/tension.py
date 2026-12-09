@@ -272,11 +272,9 @@ def extra_columns(df: pl.DataFrame, with_tension: bool) -> pm.Cols:
     mover = np.where(
         ply % 2 == 0, -1.0, 1.0
     )  # White to move after an even ply; hard positions hurt the mover
-    cols: pm.Cols = {
-        "npm": df["npm"].to_numpy() / 10.0,
-        "pawns": df["pawns"].to_numpy() / 10.0,
-        "queens": df["queens"].to_numpy().astype(float),
-        "ocb": df["ocb"].to_numpy().astype(float),
+    cols: pm.Cols = material_columns(
+        df["npm"].to_numpy(), df["pawns"].to_numpy(), df["queens"].to_numpy(), df["ocb"].to_numpy()
+    ) | {
         # form: mean regret in winning-chance points / 10; positive = playing worse
         "form_edge": (df["form_black"].to_numpy() - df["form_white"].to_numpy()) / 10.0,
         "form_sum": (df["form_black"].to_numpy() + df["form_white"].to_numpy()) / 10.0,
@@ -292,6 +290,18 @@ def extra_columns(df: pl.DataFrame, with_tension: bool) -> pm.Cols:
             "n_hold": df["n_hold"].to_numpy().astype(float),
         }
     return cols
+
+
+def material_columns(
+    npm: np.ndarray, pawns: np.ndarray, queens: np.ndarray, ocb: np.ndarray
+) -> pm.Cols:
+    """Material columns on the model's scale (counts from `material`; pawns-equivalents / 10)."""
+    return {
+        "npm": np.asarray(npm, float) / 10.0,
+        "pawns": np.asarray(pawns, float) / 10.0,
+        "queens": np.asarray(queens, float),
+        "ocb": np.asarray(ocb, float),
+    }
 
 
 def column(name: str):

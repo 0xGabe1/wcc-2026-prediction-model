@@ -146,7 +146,19 @@ def clock_probs(
 
     Clocks are each side's time after its latest move. Time trouble is capped at TROUBLE_CAP.
     """
-    spec = pm.Spec(params["name"], tuple(params["eta"]), tuple(params["log_c"]))
+    cols = live_columns(cp, ply, white_elo, black_elo, clock_white, clock_black)
+    return predict_one(params, cols)
+
+
+def live_columns(
+    cp: float,
+    ply: int,
+    white_elo: float,
+    black_elo: float,
+    clock_white: float,
+    clock_black: float,
+) -> pm.Cols:
+    """Base and clock columns for one position at the World Championship time control (live use)."""
     cols = pm.base_columns(
         np.array([cp]), np.array([ply]), np.array([white_elo]), np.array([black_elo])
     ) | clock_columns(
@@ -158,6 +170,12 @@ def clock_probs(
     )
     cols["tt_white"] = np.minimum(cols["tt_white"], TROUBLE_CAP)
     cols["tt_black"] = np.minimum(cols["tt_black"], TROUBLE_CAP)
+    return cols
+
+
+def predict_one(params: dict, cols: pm.Cols) -> tuple[float, float, float]:
+    """P(White win, draw, Black win) for one position from saved parameters (see pm.save)."""
+    spec = pm.Spec(params["name"], tuple(params["eta"]), tuple(params["log_c"]))
     p = pm.predict(spec, np.array(params["coef"]), cols)[0]
     return float(p[0]), float(p[1]), float(p[2])
 

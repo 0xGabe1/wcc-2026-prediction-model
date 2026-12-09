@@ -4,7 +4,8 @@ to measure how fast the book reacts to moves.
 
 Every message is appended to data/raw/live/<UTC date>_stream.jsonl (append-only raw data), stamped with our
 receive time "t" (unix s):
-  {"t", "src": "meta", "tokens": {player: yes-token id}, "round": id}         once per connection
+  {"t", "src": "meta", "tokens": {player: yes-token id}, "round": id,         once per connection
+   "game_tokens": {outcome: {"yes", "no"}}, "game": n}                         (with --game)
   {"t", "src": "poly", "msg": <raw Polymarket message>}                         book / price_change / last_trade_price
   {"t", "src": "lichess", "ply", "san", "clock", "result"}                      each new ply as it arrives
 Polymarket messages carry the exchange's own "timestamp" (ms), so both clocks are kept.
@@ -15,7 +16,11 @@ of Sindarov's) with the seconds since the last move arrived.
 `report` measures, for every move, the delay until Gukesh's quote next changed, against how often it
 changes in a random window of the same length (so a 'reaction' can be told apart from normal quoting).
 
+With --game N it also subscribes to that game's market (Gukesh / draw / Sindarov, Yes and No tokens) and
+prints its quotes; the Lichess round is found by number.
+
 Usage:
+  caffeinate -dims uv run python -m pipeline.live_stream record --game 13 --hours 7
   caffeinate -dims uv run python -m pipeline.live_stream record --round fnmEB1kH --hours 7
   uv run python -m pipeline.live_stream report data/raw/live/20261126_stream.jsonl
 """
@@ -212,16 +217,59 @@ def gukesh_quote(
     return (max(bids, default=None), min(asks, default=None))
 
 
+def outcome_quote(
+    tops: dict[str, tuple[float | None, float | None]], yes: str, no: str
+) -> tuple[float | None, float | None]:
+    """Best price to sell / buy an outcome's Yes: its own book or the mirror of its No book."""
+    yb, ya = tops.get(yes, (None, None))
+    nb, na = tops.get(no, (None, None))
+    bids = [x for x in (yb, None if na is None else round(1 - na, 4)) if x is not None]
+    asks = [x for x in (ya, None if nb is None else round(1 - nb, 4)) if x is not None]
+    return (max(bids, default=None), min(asks, default=None))
+
+
+def game_quotes(
+    tops: dict[str, tuple[float | None, float | None]], game_tokens: dict[str, dict[str, str]]
+) -> dict[str, tuple[float | None, float | None]]:
+    return {o: outcome_quote(tops, tk["yes"], tk["no"]) for o, tk in game_tokens.items()}
+
+
+def subscribed(tokens: dict[str, str], game_tokens: dict[str, dict[str, str]] | None) -> list[str]:
+    """Asset ids to subscribe: the match market's Yes tokens, plus Yes and No of each game outcome."""
+    ids = list(tokens.values())
+    for tk in (game_tokens or {}).values():
+        ids += [tk["yes"], tk["no"]]
+    return ids
+
+
+def fmt_quotes(q: dict[str, tuple[float | None, float | None]]) -> str:
+    return "  ".join(
+        f"{o} {'--' if b is None else f'{b:.3f}'}/{'--' if a is None else f'{a:.3f}'}"
+        for o, (b, a) in q.items()
+    )
+
+
 async def poly_stream(
-    tokens: dict[str, str], log: Log, end: float, state: dict, round_id: str
+    tokens: dict[str, str],
+    log: Log,
+    end: float,
+    state: dict,
+    round_id: str,
+    game_tokens: dict[str, dict[str, str]] | None = None,
+    game: int | None = None,
 ) -> None:
     tops: dict[str, tuple[float | None, float | None]] = {}
     quote: tuple[float | None, float | None] = (None, None)
+    gquote: dict[str, tuple[float | None, float | None]] = {}
     while time.time() < end:
         try:
             async with websockets.connect(POLY_WS, ping_interval=None, max_size=2**24) as ws:
-                await ws.send(json.dumps({"assets_ids": list(tokens.values()), "type": "market"}))
-                log.write({"t": time.time(), "src": "meta", "tokens": tokens, "round": round_id})
+                ids = subscribed(tokens, game_tokens)
+                await ws.send(json.dumps({"assets_ids": ids, "type": "market"}))
+                meta = {"t": time.time(), "src": "meta", "tokens": tokens, "round": round_id}
+                if game_tokens:
+                    meta |= {"game_tokens": game_tokens, "game": game}
+                log.write(meta)
                 last_ping = time.time()
                 while time.time() < end:
                     if time.time() - last_ping > PING_EVERY:
@@ -237,18 +285,38 @@ async def poly_stream(
                     msg = json.loads(raw)
                     log.write({"t": t, "src": "poly", "msg": msg})
                     tops_from(msg, tops)
+                    since = state.get("last_move_t")
+                    lag = f"  +{t - since:6.1f}s after {state['last_move']}" if since else ""
                     q = gukesh_quote(tops, tokens)
                     if q != quote and None not in q:
-                        since = state.get("last_move_t")
-                        lag = f"  +{t - since:6.1f}s after {state['last_move']}" if since else ""
-                        print(f"{hms(t)}  poly  Gukesh {q[0]:.3f} / {q[1]:.3f}{lag}", flush=True)
+                        print(f"{hms(t)}  match Gukesh {q[0]:.3f} / {q[1]:.3f}{lag}", flush=True)
                         quote = q
+                    if game_tokens:
+                        gq = game_quotes(tops, game_tokens)
+                        if gq != gquote:
+                            print(f"{hms(t)}  game  {fmt_quotes(gq)}{lag}", flush=True)
+                            gquote = gq
         except Exception as exc:  # noqa: BLE001 - never die mid-game; dropped socket: reconnect (a fresh snapshot re-syncs the book)
             print(f"[poly] {exc!r}; reconnecting", file=sys.stderr, flush=True)
             await asyncio.sleep(2)
 
 
-def record(round_id: str, hours: float, out: Path = OUT, poll: float | None = POLL_EVERY) -> None:
+def game_market(game: int) -> tuple[str, dict[str, dict[str, str]]]:
+    """Lichess round id and the game market's Yes / No token per outcome (gukesh, draw, sindarov)."""
+    from pipeline import live_trader as lt  # imports live_engine, which this module also uses
+
+    markets = lt.game_markets(lt.find_event(game))
+    return lt.round_id(game), {o: {"yes": m.yes, "no": m.no} for o, m in markets.items()}
+
+
+def record(
+    round_id: str,
+    hours: float,
+    out: Path = OUT,
+    poll: float | None = POLL_EVERY,
+    game_tokens: dict[str, dict[str, str]] | None = None,
+    game: int | None = None,
+) -> None:
     tokens, _ = poly_markets()
     log, state, stop = Log(out), {}, threading.Event()
     end = time.time() + hours * 3600
@@ -266,7 +334,7 @@ def record(round_id: str, hours: float, out: Path = OUT, poll: float | None = PO
     )
     reader.start()
     try:
-        asyncio.run(poly_stream(tokens, log, end, state, round_id))
+        asyncio.run(poly_stream(tokens, log, end, state, round_id, game_tokens, game))
     finally:
         stop.set()
     print(f"done; logged to {out}", file=sys.stderr)
@@ -368,7 +436,8 @@ def main() -> None:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     rec = sub.add_parser("record")
-    rec.add_argument("--round", required=True, help="Lichess broadcast round id")
+    rec.add_argument("--game", type=int, help="match game number: also records its game market")
+    rec.add_argument("--round", help="Lichess broadcast round id (found from --game if omitted)")
     rec.add_argument("--hours", type=float, default=7)
     rec.add_argument(
         "--lichess-stream", action="store_true", help="use the Lichess stream, not polling"
@@ -378,7 +447,15 @@ def main() -> None:
     rep.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
     if args.cmd == "record":
-        record(args.round, args.hours, args.out, None if args.lichess_stream else POLL_EVERY)
+        round_id, game_tokens = args.round, None
+        if args.game is not None:
+            g_round, game_tokens = game_market(args.game)
+            round_id = round_id or g_round
+            print(f"Game {args.game}: round {round_id}, game market tokens found", file=sys.stderr)
+        if round_id is None:
+            raise SystemExit("give --game or --round")
+        poll = None if args.lichess_stream else POLL_EVERY
+        record(round_id, args.hours, args.out, poll, game_tokens, args.game)
     else:
         print(report(args.paths))
 

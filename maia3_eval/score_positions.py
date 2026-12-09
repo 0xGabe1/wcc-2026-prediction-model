@@ -64,6 +64,57 @@ def game_items(movetext: str, start_ply: int, history: int):
             hist.append(tokenize_board(board))
 
 
+def encode(eng: Maia3UCIEngine, board: chess.Board, hist: deque, white_elo: int, black_elo: int):
+    """Model inputs for one position: (tokens, mover's Elo, opponent's Elo, legal-move mask, White to move)."""
+    white = board.turn == chess.WHITE
+    tokens = get_historical_tokens(hist, eng.cfg, 0.0, 0.0, 0.0, 0.0)
+    mask = get_legal_moves_mask(board, eng.all_moves_dict)
+    return (
+        tokens,
+        white_elo if white else black_elo,
+        black_elo if white else white_elo,
+        mask,
+        white,
+    )
+
+
+@torch.no_grad()
+def run_model(
+    eng: Maia3UCIEngine, tokens, self_elo, oppo_elo, masks
+) -> tuple[np.ndarray, np.ndarray]:
+    """(value [loss, draw, win] for the mover, legal-masked move probabilities) for a batch."""
+    dev = eng.cfg.device
+    logits_move, logits_value, _ = eng.model(
+        torch.stack(tokens).to(dev),
+        torch.tensor(self_elo, dtype=torch.long, device=dev),
+        torch.tensor(oppo_elo, dtype=torch.long, device=dev),
+    )
+    masks = torch.stack(masks).to(dev)
+    probs = torch.softmax(logits_move.float().masked_fill(~masks, float("-inf")), dim=-1)
+    value = torch.softmax(logits_value.float(), dim=-1)
+    return value.cpu().numpy(), probs.cpu().numpy()
+
+
+def summarise(v: np.ndarray, p: np.ndarray, white: bool, legal: int) -> dict:
+    """White-view value and policy summaries for one position (`legal`: number of legal moves)."""
+    loss, draw, win = (float(x) for x in v)
+    live = p[p > 0]
+    return {
+        "p_white": win if white else loss,
+        "p_draw": draw,
+        "p_black": loss if white else win,
+        "legal": legal,
+        "p_top": float(live.max()),
+        "entropy": float(-(live * np.log(live)).sum()),
+    }
+
+
+def load_checkpoint(eng: Maia3UCIEngine, checkpoint: str | None, device: str) -> None:
+    if checkpoint:
+        eng.model.load_state_dict(torch.load(checkpoint, map_location=device))
+        eng.model.eval()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("inp")
@@ -80,10 +131,8 @@ def main() -> None:
     a = ap.parse_args()
 
     eng = load(a.model, a.device)
-    if a.checkpoint:
-        eng.model.load_state_dict(torch.load(a.checkpoint, map_location=a.device))
-        eng.model.eval()
-    cfg, model, moves_dict = eng.cfg, eng.model, eng.all_moves_dict
+    load_checkpoint(eng, a.checkpoint, a.device)
+    moves_dict = eng.all_moves_dict
     games = pl.read_parquet(a.inp)
     if a.limit:
         games = games.head(a.limit)
@@ -105,31 +154,17 @@ def main() -> None:
     }
     buf: list[tuple] = []
 
-    @torch.no_grad()
     def flush() -> None:
         if not buf:
             return
-        tokens = torch.stack([b[3] for b in buf]).to(cfg.device)
-        self_elo = torch.tensor([b[4] for b in buf], dtype=torch.long, device=cfg.device)
-        oppo_elo = torch.tensor([b[5] for b in buf], dtype=torch.long, device=cfg.device)
-        logits_move, logits_value, _ = model(tokens, self_elo, oppo_elo)
-        masks = torch.stack([b[6] for b in buf]).to(cfg.device)
-        probs = torch.softmax(logits_move.float().masked_fill(~masks, float("-inf")), dim=-1)
-        value = (
-            torch.softmax(logits_value.float(), dim=-1).cpu().numpy()
-        )  # [loss, draw, win], mover
-        probs = probs.cpu().numpy()
-        for (gid, ply, white_to_move, _t, _s, _o, mask, idx), v, p in zip(buf, value, probs):
-            loss, draw, win = (float(x) for x in v)
+        value, probs = run_model(
+            eng, [b[2] for b in buf], [b[3] for b in buf], [b[4] for b in buf], [b[5] for b in buf]
+        )
+        for (gid, ply, _t, _s, _o, mask, white, idx), v, p in zip(buf, value, probs):
             out["game_id"].append(gid)
             out["ply"].append(ply)
-            out["p_white"].append(win if white_to_move else loss)
-            out["p_draw"].append(draw)
-            out["p_black"].append(loss if white_to_move else win)
-            out["legal"].append(int(mask.sum()))
-            live = p[p > 0]
-            out["p_top"].append(float(live.max()))
-            out["entropy"].append(float(-(live * np.log(live)).sum()))
+            for k, x in summarise(v, p, white, int(mask.sum())).items():
+                out[k].append(x)
             if idx is None:
                 out["p_played"].append(None)
                 out["rank_played"].append(None)
@@ -141,28 +176,15 @@ def main() -> None:
     t0, n = time.time(), 0
     for g, row in enumerate(games.iter_rows(named=True), start=1):
         we, be = int(row["white_elo"]) + a.elo_offset, int(row["black_elo"]) + a.elo_offset
-        for ply, board, hist, nxt in game_items(row["movetext"], a.start_ply, cfg.history):
+        for ply, board, hist, nxt in game_items(row["movetext"], a.start_ply, eng.cfg.history):
             if board.is_game_over():
                 continue  # checkmate / stalemate: no move to predict, result is known
-            white = board.turn == chess.WHITE
+            tokens, self_elo, oppo_elo, mask, white = encode(eng, board, hist, we, be)
             idx = None
             if nxt is not None:
                 uci = nxt.uci() if white else mirror_move(nxt.uci())
                 idx = moves_dict.get(uci)
-            tokens = get_historical_tokens(hist, cfg, 0.0, 0.0, 0.0, 0.0)
-            mask = get_legal_moves_mask(board, moves_dict)
-            buf.append(
-                (
-                    row["game_id"],
-                    ply,
-                    white,
-                    tokens,
-                    we if white else be,
-                    be if white else we,
-                    mask,
-                    idx,
-                )
-            )
+            buf.append((row["game_id"], ply, tokens, self_elo, oppo_elo, mask, white, idx))
             n += 1
             if len(buf) >= a.batch:
                 flush()

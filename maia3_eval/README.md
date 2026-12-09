@@ -54,6 +54,18 @@ uv run python -m features.maia_baseline compare $D/maia3-5m_off0.parquet $D/maia
     $D/maia3-5m-full_off0.parquet
 ```
 
+## Live scoring (game days)
+
+`maia_live.py` keeps the fine-tuned model loaded and scores one position per JSON request on stdin;
+`pipeline/live_engine.py` starts it as a separate process. It uses the same encoding functions as
+`score_positions.py`. `check_live.py` replays random games through it and compares with the batch scores
+(largest difference 7e-6 on 649 positions):
+
+```bash
+$M maia3_eval/check_live.py data/processed/maia3/all_games.parquet \
+    data/processed/maia3/maia3-5m-full_off0.parquet --checkpoint data/processed/maia3/ckpt/maia3-5m-full.pt
+```
+
 The fine-tuned weights are a derivative of Maia-3 and are therefore AGPL-3.0 as well. They are not in this
 repository (`data/` is gitignored).
 
