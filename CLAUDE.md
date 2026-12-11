@@ -22,6 +22,9 @@ game with `live`, record both order books, then study how each venue reacts to r
 - Stream book + moves (game days): `caffeinate -dims uv run python -m pipeline.live_stream record --round <lichess round id> --hours 7`; afterwards `pipeline.live_stream report <log>` gives book reaction delays per move
 - Live trader, per-game markets (dry run unless `--live`; `touch STOP` to stop): `caffeinate -dims uv run python -m pipeline.live_trader --game <n> [--live --budget 100]`; needs `POLY_PRIVATE_KEY`, `POLY_SIGNATURE_TYPE`, `POLY_FUNDER` in `.env` for live
 - Per-game market history (all closed classical game markets: trades + taker prints): `uv run python -m pipeline.game_markets`; draw-level and overshoot tests: `uv run python -m models.wcc_match.market_bias` → `reports/15_market_bias.md`
+- Live-model backtest (games 1-13, report 18): `uv run python -m pipeline.wcc_moves fetch` then `build` (move times
+  rebuilt from PGN clocks), replay each game with `uv run python -m pipeline.live_engine --game <n> --replay
+  --log data/processed/backtest/engine/g<NN>.jsonl`, then `uv run python -m models.wcc_match.backtest` → `reports/18_live_backtest.md`
 - Market data: `uv run python -m pipeline.polymarket` (holders, trades, book) and `pipeline.price_history` (minute prices)
 - Every script's docstring has its full usage.
 

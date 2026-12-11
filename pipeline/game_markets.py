@@ -12,7 +12,9 @@ Saves to data/raw/polymarket_games/<event slug>/ (an existing folder is skipped,
   event.json                 gamma event with its markets (questions, outcomes, resolution, token ids)
   trades_<outcome>.json      every fill, both sides (data API, taker_only=false)
   taker_<outcome>.json       taker fills only: side is the taker's, so the price is where the book was hit
-  history_<outcome>.json     minute prices of the Yes token, from a day before the start to a day after
+  history_<outcome>.json     minute prices of the Yes token, from a day before the start to a day after;
+                             [] when the API no longer serves it (Polymarket retired the CLOB price history
+                             in Dec 2026: HTTP 410; the trades are unaffected)
 <outcome> is white, draw or black (who wins, by colour; the event title is "White vs. Black").
 
 Usage:
@@ -26,6 +28,7 @@ import argparse
 import json
 import re
 import time
+import urllib.error
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -124,13 +127,23 @@ def download(event: Mapping, out: Path = OUT) -> Path:
         who = outcome_by_colour(m["question"], white, black)
         token = json.loads(m["clobTokenIds"])[0]
         trades = paged("/trades", {"condition": m["conditionId"], "taker_only": "false"})
-        hist = poly_minutes(token, st - DAY, st + DAY)
+        hist = minutes_or_empty(token, st - DAY, st + DAY)
         (tmp / f"trades_{who}.json").write_text(json.dumps(trades))
         (tmp / f"history_{who}.json").write_text(json.dumps(hist))
         time.sleep(0.2)
     tmp.rename(folder)  # only complete downloads get the real name
     add_taker(folder)
     return folder
+
+
+def minutes_or_empty(token: str, start: int, end: int) -> list[dict]:
+    """Minute prices, or [] once the retired endpoint answers 410 Gone."""
+    try:
+        return poly_minutes(token, start, end)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 410:
+            return []
+        raise
 
 
 def add_taker(folder: Path) -> None:
