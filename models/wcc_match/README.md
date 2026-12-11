@@ -116,3 +116,31 @@ trade prices (the API's minute history is the book midpoint, meaningless in thin
   fall): fading and following both lose about the spread plus fee. The difference: their prices were
   Betfair's liquid exchange quotes; ours are last trades in thin books, where the trade that makes a move sits
   at the far side of the spread. A like-for-like comparison would need quoted prices.
+
+## Live models against the market, move by move (`backtest.py`, report 18)
+Every ply of games 1-13 replayed through the live code (`live_engine --replay`), each decision priced at the
+market state strictly before the move would have reached us. Move times are rebuilt from the PGN clocks
+(`pipeline/wcc_moves.py`): no public source has per-move wall-clock times.
+- Timing: within a game the broadcast delay is flat (game 3 about 79 s, game 13 about 35 s), but late starts
+  differ by game (up to 3-4 min), so each game is anchored on Lichess's `finishedAt` plus a 60 s buffer; every
+  move we logged live had arrived by then. The time control's 30 s increment is already in the clock after
+  move 40 (counting it from move 41 shifted every logged game by 60 s).
+- The replay prices each game's final ply from the PGN's result header (`live_engine.game_probs`); those plies
+  are dropped, as live the result usually comes later.
+- Price source: we recorded the per-game book only in game 13 (games 2, 3, 6: the match book only), so games
+  2-13 use taker fills from the data API, with the last taker buy / sell as ask / bid. Using the last fill
+  instead let the bid-ask bounce look like the market moving toward the model (5-minute markouts roughly
+  halved once removed). On game 13 the proxy's mid is within 2.3c of the book's on average (correlation 0.99;
+  0.73 for 5-minute changes), and scores and 5-minute / settlement markouts agree; only the 30-60 s markouts
+  differ. Paid order-book history (cryptostruct, about €1 per contract-day) would mainly sharpen the short
+  horizons.
+- Findings (games 2-13, trades source): the market scores better than every model on log loss (clock +0.047,
+  material +0.025, Maia +0.031; intervals include zero; 284 decisions in 11 games where all three outcomes had
+  a fresh two-sided price). The market moves about 0.2c for each 1c the model
+  moves (slope 0.14-0.22): the models react far more than the market to each move. Gaps of 10c+ are followed
+  by markouts toward the model of about 1-2c at 5 minutes and 6-8c to the result, both with intervals across
+  zero; gaps under 5c show nothing. A taker trading every 5c+ gap made money to settlement in the point
+  estimate, but the intervals span zero and seeing moves 60 s later removes it. One-share-per-signal taker
+  P&L is not a strategy: signals within a game are heavily correlated, and 12 games are about 12 data points.
+- Not yet: a model shrunk toward the market (fitted out of sample), sizing and position limits, and the
+  quoting (maker) side, which these data cannot test.
