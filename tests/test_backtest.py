@@ -4,12 +4,14 @@ import pytest
 
 from models.wcc_match.backtest import (
     asof,
+    at_mid_pnl,
     brier,
     cluster_bootstrap,
     fee,
     gukesh_result,
     log_loss,
     markouts,
+    shrink,
     slope,
     taker_pnl,
     taker_signals,
@@ -105,3 +107,33 @@ def test_markouts_are_positive_when_the_market_moves_toward_the_model() -> None:
     assert five["markout_c"][0] == pytest.approx(5.0)
     assert five["beta"][0] == pytest.approx(0.5)
     assert out.filter(pl.col("horizon") == "settle")["markout_c"][0] == pytest.approx(45.0)
+
+
+def test_shrink_is_market_at_zero_model_at_one_and_keeps_the_gap_sign() -> None:
+    p, q = np.array([0.7, 0.2]), np.array([0.5, 0.3])
+    assert shrink(p, q, 0.0) == pytest.approx(q)
+    assert shrink(p, q, 1.0) == pytest.approx(p)
+    half = shrink(p, q, 0.5)
+    assert np.all(np.sign(half - q) == np.sign(p - q))
+    assert np.all(np.abs(half - q) < np.abs(p - q))
+    # halfway on the log-odds scale: logit 0.5 + 0.5 * logit 0.7
+    assert half[0] == pytest.approx(1 / (1 + np.exp(-0.5 * np.log(0.7 / 0.3))))
+
+
+def test_at_mid_pnl_constant_lot_and_gap_sized_lot() -> None:
+    d = pl.DataFrame(
+        {
+            "game": [1, 1, 2],
+            "p": [0.60, 0.51, 0.30],
+            "mid": [0.50, 0.50, 0.40],
+            "settle": [1.0, 0.0, 1.0],
+        }
+    )
+    out = at_mid_pnl(d, theta=0.02)
+    assert out["lots"] == 2  # the 1c gap is below theta
+    # game 1: buy at 50, wins 50c; game 2: sell at 40, loses 60c; mean of game means
+    assert out["const_lot_c"] == pytest.approx((50 - 60) / 2)
+    assert out["const_total_usd"] == pytest.approx(-0.10)
+    # gap-sized: game 1 mean of (0.1*0.5, 0.01*-0.5), game 2: -0.1*0.6; in cents
+    g1 = (0.1 * 0.5 + 0.01 * -0.5) / 2 * 100
+    assert out["gap_sized_c"] == pytest.approx((g1 + -0.1 * 0.6 * 100) / 2)

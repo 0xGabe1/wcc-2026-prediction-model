@@ -76,6 +76,9 @@ REACT = 60.0  # s after each decision point, for the reaction slope
 SETTLE_MATCH_AFTER = 600.0  # s after the game's end: the match price used as 'settlement'
 FEE_RATE = 0.05
 THETAS = (0.0, 0.02, 0.05, 0.10)
+KS = (0.3, 0.4, 0.5, 0.6, 0.7, 1.0)  # shrinkage scan; 1.0 = the raw model
+KS_LOGO = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+SHRINK_THETAS = (0.0, 0.02, 0.05)
 GAP_BUCKETS = (0.0, 0.02, 0.05, 0.10, 1.0)
 BOOTSTRAP, SEED = 2000, 0
 EPS = 1e-6  # s: market rows at exactly `seen` are treated as after it
@@ -157,6 +160,15 @@ def taker_signals(
     side = np.where(buy_edge > theta, 1, np.where(sell_edge > theta, -1, 0))
     entry = np.where(side == 1, ask, np.where(side == -1, bid, np.nan))
     return side, entry
+
+
+def shrink(p: np.ndarray, q: np.ndarray, k: float) -> np.ndarray:
+    """The model shrunk toward the market on the log-odds scale: logit q + k * (logit p - logit q).
+    k = 1 is the model, k = 0 the market; the gap keeps its sign for any k > 0."""
+    p, q = np.clip(p, 1e-6, 1 - 1e-6), np.clip(q, 1e-6, 1 - 1e-6)
+    lq = np.log(q / (1 - q))
+    z = lq + k * (np.log(p / (1 - p)) - lq)
+    return 1 / (1 + np.exp(-z))
 
 
 def taker_pnl(side: np.ndarray, entry: np.ndarray, settle: np.ndarray, rate: float = FEE_RATE):
@@ -339,8 +351,16 @@ def scores(snap: pl.DataFrame, price: str) -> pl.DataFrame:
         .pivot(on="outcome", index=["game", "ply", "model", "result"], values=["p", price])
         .drop_nulls()
     )
+    needed = [f"{c}_{o}" for c in ("p", price) for o in OUTCOMES]
+    if wide.height == 0 or any(c not in wide.columns for c in needed):
+        empty = {"game": pl.Int64, "ply": pl.Int64, "model": pl.String}
+        return pl.DataFrame(
+            schema=empty
+            | {c: pl.Float64 for c in ("ll_model", "ll_market", "brier_model", "brier_market")}
+        )
     y = wide["result"].replace_strict({o: i for i, o in enumerate(OUTCOMES)}).to_numpy()
     pm = np.column_stack([wide[f"p_{o}"].to_numpy() for o in OUTCOMES])
+    pm = pm / pm.sum(axis=1, keepdims=True)  # a shrunk forecast need not sum to 1
     qm = np.column_stack([wide[f"{price}_{o}"].to_numpy() for o in OUTCOMES])
     qm = qm / qm.sum(axis=1, keepdims=True)
     return wide.select("game", "ply", "model").with_columns(
@@ -565,6 +585,137 @@ def match_snapshots(
     return snap.join(st.select("game", pl.col("mid").alias("settle")), on="game", how="left")
 
 
+def shrunk(snap: pl.DataFrame, k: float) -> pl.DataFrame:
+    """Decision rows with p replaced by the model shrunk toward the decision's mid."""
+    d = snap.filter(pl.col("p").is_not_null() & pl.col("mid").is_not_null())
+    return d.with_columns(pl.Series("p", shrink(d["p"].to_numpy(), d["mid"].to_numpy(), k)))
+
+
+def at_mid_pnl(d: pl.DataFrame, theta: float) -> dict:
+    """P&L to the result per decision at the mid, no costs: constant lot (one share in the direction of
+    the gap, when |gap| > theta) and a lot proportional to the gap (gap * (result - mid); summed over a
+    game this is half of (market Brier - model Brier) plus half the summed squared gaps)."""
+    gap = (d["p"] - d["mid"]).to_numpy()
+    move = (d["settle"] - d["mid"]).to_numpy()
+    g = d["game"].to_numpy()
+    hit = np.abs(gap) > theta
+    out = {"lots": int(hit.sum())}
+    if hit.any():
+        const = np.sign(gap[hit]) * move[hit] * 100
+        out["const_lot_c"], out["const_lo"], out["const_hi"] = cluster_bootstrap(const, g[hit])
+        out["const_total_usd"] = float(const.sum() / 100)
+    prop = gap * move * 100  # cents per share of 'one share per 1.00 of gap'
+    out["gap_sized_c"] = cluster_bootstrap(prop, g)[0]
+    return out
+
+
+def shrink_scan(snap: pl.DataFrame) -> pl.DataFrame:
+    rows = []
+    for m in MODELS:
+        base = snap.filter(pl.col("model") == m)
+        for k in KS:
+            d = shrunk(base, k)
+            ll = score_summary(scores(d, "mid")).filter(
+                (pl.col("model") == m) & (pl.col("metric") == "ll")
+            )
+            br = score_summary(scores(d, "mid")).filter(
+                (pl.col("model") == m) & (pl.col("metric") == "brier")
+            )
+            five = markouts(d, "mid", "settle").filter(
+                (pl.col("model") == m) & (pl.col("horizon") == "300")
+            )
+            tk = taker(d, "settle").filter(pl.col("model") == m)
+            for theta in SHRINK_THETAS:
+                t = tk.filter(pl.col("theta_c") == theta * 100)
+                mid = at_mid_pnl(d.filter(pl.col("settle").is_not_null()), theta)
+                rows.append(
+                    {
+                        "model": m,
+                        "k": k,
+                        "theta_c": theta * 100,
+                        "ll_vs_market": ll["model_minus_market"][0],
+                        "brier_vs_market": br["model_minus_market"][0],
+                        "markout_5min_c": five["markout_c"][0] if five.height else float("nan"),
+                        "mid_lots": mid["lots"],
+                        "mid_const_c": mid.get("const_lot_c", float("nan")),
+                        "mid_const_lo": mid.get("const_lo", float("nan")),
+                        "mid_const_hi": mid.get("const_hi", float("nan")),
+                        "mid_gap_sized_c": mid["gap_sized_c"],
+                        "taker_trades": int(t["trades"][0]) if t.height else 0,
+                        "taker_c": t["pnl_settle_c"][0]
+                        if t.height and "pnl_settle_c" in t.columns
+                        else float("nan"),
+                        "taker_lo": t["lo"][0] if t.height and "lo" in t.columns else float("nan"),
+                        "taker_hi": t["hi"][0] if t.height and "hi" in t.columns else float("nan"),
+                    }
+                )
+    return pl.DataFrame(rows)
+
+
+def leave_one_game_out(snap: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """An honest k: each game is shrunk with the k (from KS_LOGO) that gave the lowest log loss on the
+    other games, then the held-out games are pooled and scored like the scan. Returns (k chosen per
+    model and game, results)."""
+    chosen, held = [], []
+    games = sorted(snap["game"].unique().to_list())
+    for m in MODELS:
+        base = snap.filter(pl.col("model") == m)
+        by_k = {k: shrunk(base, k) for k in KS_LOGO}
+        ll = {
+            k: scores(d, "mid").group_by("game").agg(pl.col("ll_model").mean())
+            for k, d in by_k.items()
+        }
+        for g in games:
+            others = {
+                k: float(t.filter(pl.col("game") != g)["ll_model"].mean()) for k, t in ll.items()
+            }
+            k_best = min(others, key=others.get)
+            chosen.append({"model": m, "game": g, "k": k_best})
+            held.append(by_k[k_best].filter(pl.col("game") == g))
+    k_table = (
+        pl.DataFrame(chosen)
+        .group_by("model")
+        .agg(
+            pl.col("k").median().alias("median_k"),
+            pl.col("k").min().alias("min_k"),
+            pl.col("k").max().alias("max_k"),
+        )
+        .sort("model")
+    )
+    d = pl.concat(held)
+    sc = score_summary(scores(d, "mid"))
+    tk = taker(d, "settle")
+    rows = []
+    for m in MODELS:
+        dm = d.filter(pl.col("model") == m)
+        for theta in SHRINK_THETAS:
+            t = tk.filter((pl.col("model") == m) & (pl.col("theta_c") == theta * 100))
+            mid = at_mid_pnl(dm.filter(pl.col("settle").is_not_null()), theta)
+            has = t.height > 0 and t["trades"][0] > 0
+            rows.append(
+                {
+                    "model": m,
+                    "theta_c": theta * 100,
+                    "ll_vs_market": sc.filter((pl.col("model") == m) & (pl.col("metric") == "ll"))[
+                        "model_minus_market"
+                    ][0],
+                    "brier_vs_market": sc.filter(
+                        (pl.col("model") == m) & (pl.col("metric") == "brier")
+                    )["model_minus_market"][0],
+                    "mid_lots": mid["lots"],
+                    "mid_const_c": mid.get("const_lot_c", float("nan")),
+                    "mid_const_lo": mid.get("const_lo", float("nan")),
+                    "mid_const_hi": mid.get("const_hi", float("nan")),
+                    "mid_gap_sized_c": mid["gap_sized_c"],
+                    "taker_trades": int(t["trades"][0]) if t.height else 0,
+                    "taker_c": t["pnl_settle_c"][0] if has else float("nan"),
+                    "taker_lo": t["lo"][0] if has else float("nan"),
+                    "taker_hi": t["hi"][0] if has else float("nan"),
+                }
+            )
+    return k_table, pl.DataFrame(rows)
+
+
 def proxy_check(book_snap: pl.DataFrame, trade_snap: pl.DataFrame) -> pl.DataFrame:
     """Trades proxy against the recorded book at the same decisions (one model's rows: prices only)."""
     keys = ["game", "ply", "outcome"]
@@ -691,6 +842,7 @@ def report(out: Path = REPORT) -> str:
     g_bk = game_snapshots(models, res, game_book)
     m_bk = match_snapshots(models, match_book, ends)
     g13_tr = g_tr.filter(pl.col("game") == 13)
+    logo_k, logo_res = leave_one_game_out(g_tr)
 
     parts = [
         "# 18 — Live models against the market, move by move (games 1–13)\n",
@@ -706,6 +858,20 @@ def report(out: Path = REPORT) -> str:
         md(proxy_check(g_bk, g_tr), 3),
         "\n## Per-game market, trades source (games 2–13)\n",
         *game_sections(g_tr),
+        "\n### Shrinking the model toward the market (k = 1: raw model)\n",
+        (
+            "p_used = logit^-1(logit mid + k (logit model - logit mid)), per outcome, at each decision. "
+            "ll / brier: model minus market (negative = better). mid_const: one share per decision with "
+            "|gap| > theta at the mid, no costs, to the result (cents per share; 95% interval over games). "
+            "mid_gap_sized: a lot proportional to the gap, at the mid. taker: at the bid / ask with the "
+            "fee. The k grid is a scan: picking the best k here would be fitting on the same games.\n"
+        ),
+        md(shrink_scan(g_tr), 3),
+        "\n### Shrinkage with k chosen out of sample (leave one game out, lowest log loss on the others)\n",
+        "k chosen per held-out game (grid 0, 0.1, ..., 1):\n",
+        md(logo_k, 2),
+        "\nThe held-out games pooled, each with its own k (columns as in the scan):\n",
+        md(logo_res, 3),
         "\n### Timing sensitivity: every move seen later than the rule\n",
         md(timing_sensitivity(models, res, trade_quotes(trades)), 3),
         "\n## Per-game market, game 13: book source\n",
