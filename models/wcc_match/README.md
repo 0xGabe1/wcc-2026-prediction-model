@@ -142,5 +142,12 @@ market state strictly before the move would have reached us. Move times are rebu
   zero; gaps under 5c show nothing. A taker trading every 5c+ gap made money to settlement in the point
   estimate, but the intervals span zero and seeing moves 60 s later removes it. One-share-per-signal taker
   P&L is not a strategy: signals within a game are heavily correlated, and 12 games are about 12 data points.
-- Not yet: a model shrunk toward the market (fitted out of sample), sizing and position limits, and the
-  quoting (maker) side, which these data cannot test.
+- Shrinking toward the market (logit mid + k (logit model - logit mid)): k chosen leave-one-game-out by log
+  loss comes out at 0.1-0.4 (median: clock 0.1, Maia 0.25, material 0.3), i.e. trust about a quarter of each
+  disagreement. Held out, the shrunk models score about level with the market (log loss +0.005 to +0.010)
+  instead of +0.025 to +0.047. Profit to the result at the mid with no costs (the "perfect fills" question)
+  is positive in most cells but every interval spans zero; the best held-out cell (material, 2c threshold,
+  taker at bid / ask with fee: +13c a share over 219 trades, interval -1c to +30c) is the one to watch, not
+  to trust. The 5-minute markout and the theta-0 at-mid P&L do not change with k: shrinking keeps the gap's
+  sign, so only which gaps pass a threshold changes.
+- Not yet: sizing and position limits, and the quoting (maker) side, which these data cannot test.
